@@ -1,0 +1,73 @@
+import cv2
+import numpy as np
+
+from balltrack.detect.bootstrap import bootstrap
+from balltrack.detect.rerank import (PATCH, patch_stack, pick_suggestion, suggestion_accuracy,
+                                     training_set)
+from balltrack.label.store import LabelStore
+from balltrack.take import Take
+
+
+def _flat(v=180):
+    return np.full((600, 960, 3), v, np.uint8)
+
+
+def test_patch_stack_centres_on_point():
+    cur = _flat()
+    cv2.circle(cur, (300, 200), 2, (40, 40, 40), -1)
+    P = patch_stack(_flat(), cur, _flat(), _flat(), [(300.0, 200.0, 1.0), (5.0, 5.0, 1.0)])
+    assert P.shape == (2, 3, PATCH, PATCH) and P.dtype == np.float32
+    c = PATCH // 2
+    assert P[0, 1, c, c] > 0.5 and P[0, 1, 0, 0] == 0      # motion channel peaks at the centre
+    assert patch_stack(_flat(), cur, _flat(), _flat(), []).shape == (0, 3, PATCH, PATCH)
+
+
+def test_pick_suggestion_prefers_ball_like_pair(synth_cams):
+    c0, c1 = synth_cams["cam0"], synth_cams["cam1"]
+    A, B = np.array([2.0, 6.0, 1.0]), np.array([3.5, 7.0, 1.5])
+    cands = {"cam0": [(*c0.project(A[None])[0], 9.0), (*c0.project(B[None])[0], 5.0)],
+             "cam1": [(*c1.project(A[None])[0], 9.0), (*c1.project(B[None])[0], 5.0)]}
+    s = pick_suggestion(cands, {"cam0": np.array([0.1, 0.9]), "cam1": np.array([0.2, 0.8])}, synth_cams)
+    assert np.allclose(s["stereo"]["cam0"], cands["cam0"][1][:2])
+    assert [round(x[2], 1) for x in s["cam0"]] == [0.9, 0.1]            # ranked by probability
+    quiet = pick_suggestion(cands, {"cam0": np.array([0.1, 0.2]), "cam1": np.array([0.1, 0.2])}, synth_cams)
+    assert quiet["stereo"] is None
+
+
+def test_training_set_positives_and_negatives(stereo_take):
+    take_dir, truth = stereo_take
+    t = Take(take_dir)
+    st = LabelStore(t.labels_dir)
+    for k in (10, 11, 12):
+        for c in ("cam0", "cam1"):
+            st.set(c, k, True, *truth[c][k])
+    for c in ("cam0", "cam1"):
+        st.set(c, 30, False)
+        st.set(c, 20, True, *truth[c][20], source="interp")          # interp labels are ignored
+    X, y, g = training_set(t, st, {k: 0 for k in range(48)})
+    assert X.shape[1:] == (3, PATCH, PATCH) and len(X) == len(y) == len(g)
+    assert y.sum() == 6                     # one positive per human-labelled camera-frame
+    assert (y == 0).sum() >= 2              # frame 30 was marked not visible -> its blobs are negatives
+
+
+def test_suggestion_accuracy(tmp_path):
+    st = LabelStore(tmp_path)
+    for c in ("cam0", "cam1"):
+        st.set(c, 1, True, 10, 10)
+        st.set(c, 2, False)
+        st.set(c, 3, True, 50, 50)
+    sugg = {"1": {"stereo": {"cam0": [11, 10], "cam1": [10, 12]}},
+            "2": {"stereo": None},
+            "3": {"stereo": {"cam0": [90, 90], "cam1": [50, 50]}}}
+    assert suggestion_accuracy(sugg, st, [1, 2, 3]) == {"visible": 2, "hit": 1, "invisible": 1, "quiet": 1}
+
+
+def test_bootstrap_reuses_clips_and_uses_scorer(stereo_take):
+    take_dir, _ = stereo_take
+    t = Take(take_dir)
+    bootstrap(t, n_frames=16, seed=0, workers=2)
+    before = (t.labels_dir / "frames.json").read_text()
+    rep = bootstrap(Take(take_dir), n_frames=32, seed=5, workers=2,
+                    scorer=lambda P: np.full(len(P), 0.01, np.float32))
+    assert (t.labels_dir / "frames.json").read_text() == before     # labels stay valid
+    assert rep["with_stereo"] == 0                                    # nothing ball-like -> no guess

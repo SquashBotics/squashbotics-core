@@ -7,7 +7,8 @@ import numpy as np
 
 from ..stereo import match_candidates
 from ..take import CAMS
-from .motion import motion_candidates, valid_mask
+from .motion import motion_candidates, neighbours, valid_mask
+from .rerank import K_ALL, patch_stack, pick_suggestion
 
 CLIP_LEN = 16
 VAL_FRAC = 0.15
@@ -33,17 +34,9 @@ def sample_clips(k0, k1, n_frames, clip_len=CLIP_LEN, val_frac=VAL_FRAC, seed=0)
     return clips
 
 
-def neighbours(k, n, step=2):
-    """Frames to difference against: k±step, mirrored to one side at the ends of the video."""
-    p, q = k - step, k + step
-    if p < 0:
-        p = min(k + 2 * step, n - 1)
-    if q > n - 1:
-        q = max(k - 2 * step, 0)
-    return p, q
-
-
-def bootstrap(take, n_frames=2000, seed=0, workers=8):
+def suggest(take, pairs, scorer=None, workers=8):
+    """Candidates and a stereo guess for each pair. With a `scorer` (patches -> P(ball)),
+    candidates are ranked by it and the guess is the most ball-like consistent pair."""
     cams = take.cameras()
     stores = {c: take.frames(c) for c in CAMS}
     n = len(stores["cam0"])
@@ -55,16 +48,21 @@ def bootstrap(take, n_frames=2000, seed=0, workers=8):
         if bg is None:
             raise FileNotFoundError(f"missing {take.median_path(c)}: run calib-frames first")
         backgrounds[c] = (bg, valid_mask(bg))
-    k0, k1 = take.pair_range()
-    clips = sample_clips(k0, k1, n_frames, seed=seed)
 
     def one(k):
         p, q = neighbours(k, n)
-        cands = {}
+        cands, probs = {}, {}
         for c in CAMS:
             fs = stores[c]
             bg, mask = backgrounds[c]
-            cands[c] = motion_candidates(fs.frame(p), fs.frame(k), fs.frame(q), bg, mask)
+            fr = (fs.frame(p), fs.frame(k), fs.frame(q))
+            if scorer is None:
+                cands[c] = motion_candidates(*fr, bg, mask)
+            else:
+                cands[c] = motion_candidates(*fr, bg, mask, k=K_ALL)
+                probs[c] = scorer(patch_stack(*fr, bg, cands[c]))
+        if scorer is not None:
+            return k, pick_suggestion(cands, probs, cams)
         m = match_candidates(cands["cam0"], cands["cam1"], cams["cam0"], cams["cam1"])
         best = None
         if m:
@@ -74,11 +72,26 @@ def bootstrap(take, n_frames=2000, seed=0, workers=8):
         return k, {"cam0": [list(x) for x in cands["cam0"]],
                    "cam1": [list(x) for x in cands["cam1"]], "stereo": best}
 
-    pairs = [k for cl in clips for k in cl["pairs"]]
     with ThreadPoolExecutor(workers) as ex:
-        sugg = dict(ex.map(one, pairs))
+        return dict(ex.map(one, pairs))
+
+
+def bootstrap(take, n_frames=2000, seed=0, workers=8, scorer=None):
+    """Write labels/frames.json (clips) and labels/suggestions.json.
+
+    An existing frames.json is reused, never re-sampled: the user's labels refer to its clips.
+    """
     d = take.labels_dir
-    (d / "frames.json").write_text(json.dumps({"clips": clips}))
+    fp = d / "frames.json"
+    if fp.is_file():
+        clips = json.loads(fp.read_text())["clips"]
+    else:
+        k0, k1 = take.pair_range()
+        clips = sample_clips(k0, k1, n_frames, seed=seed)
+    pairs = [k for cl in clips for k in cl["pairs"]]
+    sugg = suggest(take, pairs, scorer, workers)
+    if not fp.is_file():
+        fp.write_text(json.dumps({"clips": clips}))
     (d / "suggestions.json").write_text(json.dumps({str(k): v for k, v in sugg.items()}))
     return {"clips": len(clips), "frames": len(pairs),
             "with_stereo": sum(v["stereo"] is not None for v in sugg.values()),

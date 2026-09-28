@@ -27,6 +27,16 @@ def valid_mask(background, thresh=60):
     return g > thresh
 
 
+def neighbours(k, n, step=2):
+    """Frames to difference against: k±step, mirrored to one side at the ends of the video."""
+    p, q = k - step, k + step
+    if p < 0:
+        p = min(k + 2 * step, n - 1)
+    if q > n - 1:
+        q = max(k - 2 * step, 0)
+    return p, q
+
+
 def _gray(img):
     return cv2.cvtColor(img, cv2.COLOR_BGR2GRAY).astype(np.int16)
 
