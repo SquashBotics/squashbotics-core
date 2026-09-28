@@ -13,7 +13,10 @@ from ..take import CAMS
 from .motion import motion_candidates, neighbours, valid_mask
 
 PATCH = 24
-K_ALL = 60          # candidates considered per camera when a scorer is available
+K_ALL = 150         # candidates considered per camera when a scorer is available (busy frames have 90-140)
+# Candidate settings for the re-ranker path, shared by training and detection. Recall first:
+# the re-ranker, player factor and tracker reject the extra junk these let through.
+CAND_KW = dict(k=K_ALL, exclude_players=False, max_elongation=8.0, refine=True, split_big=True)
 SHORTLIST = 15      # most ball-like per camera that are tried as stereo pairs
 MIN_PAIR = 0.25     # p0 * p1 below this -> no stereo suggestion
 RADIUS = 3.0        # px: a candidate this close to a label is "the ball"
@@ -93,7 +96,7 @@ def training_set(take, store, clip_of, k=K_ALL, radius=RADIUS):
                 continue
             a, b = neighbours(p, n)
             fr = (fs.frame(a), fs.frame(p), fs.frame(b))
-            pts = [cand[:2] for cand in motion_candidates(*fr, bg, mask, k=k, exclude_players=False)]
+            pts = [cand[:2] for cand in motion_candidates(*fr, bg, mask, **dict(CAND_KW, k=k))]
             ys = [bool(lab["visible"] and np.hypot(u - lab["u"], v - lab["v"]) <= radius)
                   for u, v in pts]
             if lab["visible"] and not any(ys):

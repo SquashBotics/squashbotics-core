@@ -112,3 +112,45 @@ def test_player_exclusion_can_be_turned_off():
     assert motion_candidates(*fr, _bg()) == []
     found = motion_candidates(*fr, _bg(), exclude_players=False, k=30)
     assert any(abs(u - 597) < 0.5 and abs(v - 300) < 0.5 for u, v, _ in found)
+
+
+def _seq(draw):
+    out = []
+    for i in range(3):
+        f = np.full((600, 960), BG, np.uint8)
+        draw(f, i)
+        out.append(cv2.cvtColor(f, cv2.COLOR_GRAY2BGR))
+    return out
+
+
+def test_refine_recentres_on_the_dark_ball():
+    """Ball slowing down: the three-frame motion blob is only a crescent on its trailing edge,
+    so the motion-weighted centre is off. Refining on darkness puts it back on the ball."""
+    xs = [292, 300, 302]
+    fr = _seq(lambda f, i: cv2.circle(f, (xs[i], 300), 4, 40, -1))
+    raw = motion_candidates(*fr, _bg())
+    assert raw and abs(raw[0][0] - 300) > 1.0                      # the problem
+    fixed = motion_candidates(*fr, _bg(), refine=True)
+    assert abs(fixed[0][0] - 300) < 0.5 and abs(fixed[0][1] - 300) < 0.5
+
+
+def test_elongation_limit_is_a_parameter():
+    streak = lambda f, i: cv2.ellipse(f, (300 + 60 * i, 300), (12, 2), 0, 0, 360, 40, -1)   # 6:1 blur
+    fr = _seq(streak)
+    assert motion_candidates(*fr, _bg()) == []
+    found = motion_candidates(*fr, _bg(), max_elongation=8.0)
+    assert len(found) == 1 and abs(found[0][0] - 360) < 0.5
+
+
+def test_split_big_pulls_the_ball_out_of_a_merged_player_blob():
+    # striped light clothing: shifting by 10 px inverts the stripes, so the whole body moves
+    # solidly in the three-frame difference and the touching ball's blob merges into it
+    texture = np.tile(np.array([110, 110, 190, 190], np.uint8), (150, 20))
+    def draw(f, i):
+        px = 600 + 10 * i
+        f[250:400, px:px + 80] = texture
+        cv2.circle(f, (px - 3, 320 - 8 * i), 3, 40, -1)             # ball touching the player's edge
+    fr = _seq(draw)
+    near = lambda cands: any(abs(u - 607) < 1.0 and abs(v - 312) < 1.0 for u, v, _ in cands)
+    assert not near(motion_candidates(*fr, _bg(), k=500, exclude_players=False))
+    assert near(motion_candidates(*fr, _bg(), k=500, exclude_players=False, split_big=True))
