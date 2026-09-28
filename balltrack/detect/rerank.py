@@ -99,7 +99,7 @@ def suggestion_accuracy(sugg, store, pairs, radius=RADIUS):
         l0, l1 = store.get("cam0", p), store.get("cam1", p)
         if not l0 or not l1 or l0["source"] != "human" or l1["source"] != "human":
             continue
-        s = (sugg.get(str(p)) or {}).get("stereo")
+        s = (sugg.get(str(p)) or sugg.get(p) or {}).get("stereo")
         if l0["visible"] and l1["visible"]:
             out["visible"] += 1
             if s and all(np.hypot(s[c][0] - L["u"], s[c][1] - L["v"]) <= radius

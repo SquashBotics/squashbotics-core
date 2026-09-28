@@ -71,3 +71,12 @@ def test_bootstrap_reuses_clips_and_uses_scorer(stereo_take):
                     scorer=lambda P: np.full(len(P), 0.01, np.float32))
     assert (t.labels_dir / "frames.json").read_text() == before     # labels stay valid
     assert rep["with_stereo"] == 0                                    # nothing ball-like -> no guess
+
+
+def test_suggestion_accuracy_accepts_int_keys(tmp_path):
+    """suggest() returns int-keyed dicts; suggestions.json has str keys. Both must score."""
+    st = LabelStore(tmp_path)
+    for c in ("cam0", "cam1"):
+        st.set(c, 1, True, 10, 10)
+    fresh = {1: {"stereo": {"cam0": [10, 10], "cam1": [10, 10]}}}
+    assert suggestion_accuracy(fresh, st, [1])["hit"] == 1
