@@ -16,6 +16,10 @@ def main(argv=None):
     s.add_argument("--port", type=int, default=8765)
     s = sub.add_parser("calib-solve", help="solve camera poses from clicks")
     s.add_argument("take")
+    s = sub.add_parser("bootstrap", help="sample clips and pre-label them for the label tool")
+    s.add_argument("take")
+    s.add_argument("--n", type=int, default=2000, help="frames to sample")
+    s.add_argument("--seed", type=int, default=0)
     for s in sub.choices.values():
         s.add_argument("--segment", help="named time range from track/segments.json")
     a = p.parse_args(argv)
@@ -45,6 +49,11 @@ def main(argv=None):
             print(f"baseline {rep['baseline_m'] * 100:.1f} cm -> depth error per px of detection "
                   f"error: {e['5m'] * 100:.0f} cm at 5 m, {e['9m'] * 100:.0f} cm at 9 m")
             print(f"wrote {take.cameras_path}")
+        elif a.cmd == "bootstrap":
+            from .detect.bootstrap import bootstrap
+            rep = bootstrap(take, a.n, a.seed)
+            print(f"{rep['frames']} frames in {rep['clips']} clips ({rep['val_clips']} held out); "
+                  f"{rep['with_stereo']} with stereo suggestions -> {take.labels_dir}")
     except (CalibrationError, FileNotFoundError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

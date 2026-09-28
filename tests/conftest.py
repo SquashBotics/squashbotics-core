@@ -71,3 +71,34 @@ def fake_take(tmp_path):
     for cam in SERIALS:
         (d / f"{cam}_synced.mkv").touch()
     return d
+
+
+BALL_FROM, BALL_TO = (1.0, 5.0, 0.8), (5.0, 8.5, 2.5)   # straight flight, metres
+N_STEREO = 48
+
+
+@pytest.fixture
+def stereo_take(fake_take, synth_cams):
+    """fake_take with synthetic videos of a dark ball flying past both synthetic cameras,
+    flat grey median images and cameras.json. Returns (take_dir, truth), where truth[cam] is
+    the (N_STEREO, 2) true pixel track."""
+    import cv2
+    from balltrack.camera import save_cameras
+    from balltrack.take import Take
+    a, b = np.array(BALL_FROM), np.array(BALL_TO)
+    X = a + np.linspace(0, 1, N_STEREO)[:, None] * (b - a)
+    bg = np.full((600, 960, 3), 170, np.uint8)
+    take = Take(fake_take)
+    truth = {}
+    for cam, c in synth_cams.items():
+        truth[cam] = c.project(X)
+        frames = []
+        for u, v in truth[cam]:
+            f = bg.copy()
+            cv2.circle(f, (int(round(u * 16)), int(round(v * 16))), 3 * 16, (30, 30, 30), -1,
+                       cv2.LINE_AA, shift=4)
+            frames.append(f)
+        write_frames(fake_take / f"{cam}_synced.mkv", frames)
+        cv2.imwrite(str(take.median_path(cam)), bg)
+    save_cameras(take.cameras_path, synth_cams)
+    return fake_take, truth
