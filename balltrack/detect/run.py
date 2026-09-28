@@ -57,6 +57,14 @@ def teleports(stereo, max_step=TELEPORT_STEP):
                if b == a + 1 and np.linalg.norm(np.subtract(stereo[b]["X"], stereo[a]["X"])) > max_step)
 
 
+def image_jumps(stereo, px=80.0):
+    """Consecutive pairs whose guesses moved more than `px` pixels in either camera: a switch to
+    another object (a ball moves at most a few tens of px per frame here)."""
+    ks = sorted(k for k, v in stereo.items() if v)
+    return sum(1 for a, b in zip(ks, ks[1:]) if b == a + 1 and
+               max(np.hypot(*np.subtract(stereo[b][c], stereo[a][c])) for c in CAMS) > px)
+
+
 def evaluate_players(take, n_splits=4, n_hold=4, epochs=40, workers=8, detector=None):
     """Held-out accuracy of the re-ranked guess with and without the player factor."""
     from .rerank_model import make_scorer, train

@@ -49,3 +49,18 @@ def test_cli_detect_without_reranker(stereo_take, capsys):
     take_dir, _ = stereo_take
     assert main(["detect", str(take_dir), "--first", "5"]) == 1
     assert "run rerank first" in capsys.readouterr().err
+
+
+def test_image_jumps():
+    from balltrack.detect.run import image_jumps
+    s = {0: {"cam0": [0, 0], "cam1": [0, 0]}, 1: {"cam0": [10, 0], "cam1": [0, 0]},
+         2: {"cam0": [200, 0], "cam1": [0, 0]}, 3: None, 4: {"cam0": [0, 0], "cam1": [0, 0]}}
+    assert image_jumps(s) == 1
+
+
+def test_cli_track_needs_pairs(stereo_take, capsys):
+    take_dir, _ = stereo_take
+    t = Take(take_dir)
+    (t.out_dir / "detections.json").write_text(json.dumps({"k0": 0, "k1": 2, "stereo": {"0": None, "1": None}}))
+    assert main(["track", str(take_dir)]) == 1
+    assert "re-run detect" in capsys.readouterr().err

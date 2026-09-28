@@ -40,7 +40,10 @@ def main(argv=None):
     s = sub.add_parser("render", help="video of the ball guesses with a 3D court and players")
     s.add_argument("take")
     s.add_argument("--first", type=int)
-    s.add_argument("--no-players", action="store_true")
+    s.add_argument("--input", default="detections",
+                   help="detections | detections_noplayers | tracked (reads NAME.json, writes NAME.mp4)")
+    s = sub.add_parser("track", help="causal tracker over detections.json -> tracked.json")
+    s.add_argument("take")
     for s in sub.choices.values():
         s.add_argument("--segment", help="named time range from track/segments.json")
     a = p.parse_args(argv)
@@ -120,15 +123,38 @@ def main(argv=None):
         elif a.cmd == "render":
             from .players import players_for
             from .viz.render import render
-            suffix = "_noplayers" if a.no_players else ""
-            det = take.out_dir / f"detections{suffix}.json"
+            det = take.out_dir / f"{a.input}.json"
             if not det.is_file():
-                raise FileNotFoundError(f"missing {det}: run detect first")
+                raise FileNotFoundError(f"missing {det}: run detect (or track) first")
             d = json.loads(det.read_text())
             k1 = min(d["k1"], d["k0"] + a.first) if a.first else d["k1"]
             pl = {c: players_for(take, c, range(d["k0"], k1)) for c in ("cam0", "cam1")}
-            out = render(take, det, take.out_dir / f"tracked{suffix}.mp4", a.first, pl)
+            out = render(take, det, take.out_dir / f"{a.input}.mp4", a.first, pl)
             print(f"wrote {out}")
+        elif a.cmd == "track":
+            from .detect.rerank import suggestion_accuracy
+            from .detect.run import image_jumps
+            from .label.store import LabelStore
+            from .track.online import track_range
+            det = take.out_dir / "detections.json"
+            if not det.is_file():
+                raise FileNotFoundError(f"missing {det}: run detect first")
+            d = json.loads(det.read_text())
+            if "pairs" not in d:
+                raise ValueError(f"{det} has no candidate pairs: re-run detect")
+            k0, k1 = d["k0"], d["k1"]
+            raw = {int(k): v for k, v in d["stereo"].items()}
+            tracked = track_range({int(k): v for k, v in d["pairs"].items()}, k0, k1)
+            (take.out_dir / "tracked.json").write_text(json.dumps(
+                {"k0": k0, "k1": k1, "stereo": {str(k): v for k, v in tracked.items()}}))
+            store = LabelStore(take.labels_dir)
+            labelled = [k for k in range(k0, k1) if store.get("cam0", k) and store.get("cam1", k)]
+            for name, s_ in (("raw", raw), ("tracked", tracked)):
+                acc = suggestion_accuracy({str(k): {"stereo": v} for k, v in s_.items()}, store, labelled)
+                print(f"{name:8s} guesses {sum(v is not None for v in s_.values()):5d}  "
+                      f"jumps >80 px {image_jumps(s_):4d}  labelled frames: on the ball "
+                      f"{acc['hit']}/{acc['visible']}, no guess when no ball {acc['quiet']}/{acc['invisible']}")
+            print(f"wrote {take.out_dir / 'tracked.json'}")
         elif a.cmd == "label":
             from .label.server import serve
             serve(take, a.port)
