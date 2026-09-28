@@ -24,3 +24,25 @@ def test_clicks_default_and_roundtrip(fake_take):
     assert t.load_clicks() == {c: {} for c in CAMS}
     t.save_clicks({"cam0": {"T": [100.5, 200.25]}, "cam1": {}})
     assert Take(fake_take).load_clicks()["cam0"]["T"] == [100.5, 200.25]
+
+
+import json as _json
+
+from conftest import make_video
+
+
+def test_cameras_missing_says_run_calib_solve(fake_take):
+    with pytest.raises(FileNotFoundError, match="run calib-solve first"):
+        Take(fake_take).cameras()
+
+
+def test_pair_range_for_segment_and_labels_dir(fake_take):
+    for cam in CAMS:
+        make_video(fake_take / f"{cam}_synced.mkv", seconds=2.0)
+    (fake_take / "track").mkdir(exist_ok=True)
+    (fake_take / "track" / "segments.json").write_text(_json.dumps({"S": {"t0": 0.5, "t1": 1.5}}))
+    t = Take(fake_take, segment="S")
+    assert t.pair_range() == (15, 45)
+    assert t.labels_dir == fake_take / "track" / "S" / "labels" and t.labels_dir.is_dir()
+    assert t.frames("cam0") is t.frames("cam0")
+    assert (fake_take / "track" / "cache" / "cam0_index.npz").is_file()

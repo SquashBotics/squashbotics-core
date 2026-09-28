@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 
 from .calib.frames import video_duration
-from .camera import load_factory_conf
+from .camera import load_cameras, load_factory_conf
 
 CAMS = ("cam0", "cam1")
 REPO = Path(__file__).resolve().parents[1]
@@ -25,6 +25,7 @@ class Take:
         if segment is not None and segment not in self.segments():
             raise ValueError(f"unknown segment {segment!r}; defined in {self.segments_path}: "
                              f"{sorted(self.segments())}")
+        self._frames = {}
 
     @property
     def segments_path(self):
@@ -77,6 +78,31 @@ class Take:
 
     def intrinsics(self, cam):
         return load_factory_conf(REPO / "calib" / f"SN{self.serial(cam)}.conf")
+
+    def frames(self, cam):
+        if cam not in self._frames:
+            from .framestore import FrameStore
+            cache = self.track_dir / "cache" / f"{cam}_index.npz"
+            self._frames[cam] = FrameStore(self.video(cam), cache)
+        return self._frames[cam]
+
+    def pair_range(self):
+        """(k0, k1) half-open pair indices covering time_range()."""
+        t0, t1 = self.time_range()
+        fs = self.frames("cam0")
+        k1 = len(fs) if t1 >= fs.t(len(fs) - 1) else fs.index_at(t1)
+        return fs.index_at(t0), k1
+
+    def cameras(self):
+        if not self.cameras_path.is_file():
+            raise FileNotFoundError(f"missing {self.cameras_path}: run calib-solve first")
+        return load_cameras(self.cameras_path)
+
+    @property
+    def labels_dir(self):
+        d = self.out_dir / "labels"
+        d.mkdir(exist_ok=True)
+        return d
 
     def load_clicks(self):
         clicks = {c: {} for c in CAMS}

@@ -31,6 +31,19 @@ def make_video(path, seconds=2.0, offset=0.0, static=False):
     subprocess.run(cmd + [str(path)], check=True)
 
 
+
+def write_frames(path, frames, fps=30):
+    """Encode a list of BGR uint8 frames as an MJPEG mkv."""
+    h, w = frames[0].shape[:2]
+    p = subprocess.Popen(
+        ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24",
+         "-s", f"{w}x{h}", "-r", str(fps), "-i", "-", "-c:v", "mjpeg", "-q:v", "2", str(path)],
+        stdin=subprocess.PIPE)
+    for f in frames:
+        p.stdin.write(np.ascontiguousarray(f).tobytes())
+    p.stdin.close()
+    assert p.wait() == 0
+
 @pytest.fixture
 def intrinsics():
     from balltrack.camera import load_factory_conf
