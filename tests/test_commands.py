@@ -67,3 +67,8 @@ def test_calib_frames_on_static_video(fake_take):
         assert rep[cam]["max_shift_px"] < 0.5 and not rep[cam]["moved"]
         assert Take(fake_take).median_path(cam).is_file()
     assert (Take(fake_take).calib_dir / "stability.json").is_file()
+
+
+def test_calib_click_without_medians_says_run_calib_frames(fake_take, capsys):
+    assert main(["calib-click", str(fake_take)]) == 1
+    assert "run calib-frames first" in capsys.readouterr().err

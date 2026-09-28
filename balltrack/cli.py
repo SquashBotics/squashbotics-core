@@ -2,7 +2,7 @@
 import argparse
 import sys
 
-from .take import Take
+from .take import CAMS, Take
 
 
 def main(argv=None):
@@ -30,6 +30,9 @@ def main(argv=None):
                 print(f"{cam}: max drift {r['max_shift_px']:.2f} px{flag}")
             print(f"median images in {take.calib_dir}")
         elif a.cmd == "calib-click":
+            missing = [str(take.median_path(c)) for c in CAMS if not take.median_path(c).is_file()]
+            if missing:
+                raise FileNotFoundError(f"missing {', '.join(missing)}: run calib-frames first")
             from .calib.server import serve
             serve(take, a.port)
         elif a.cmd == "calib-solve":
