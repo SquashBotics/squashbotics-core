@@ -87,17 +87,22 @@ committed to git.
 ## 1. Calibration
 
 - **Intrinsics:** factory SVGA values, held fixed at first.
-- **Landmark clicking:** a tool shows one undistorted frame per camera, with the court's
-  landmarks pre-projected from a rough initial pose. The user drags each visible landmark into
-  place, aiming for 12–20 per camera. The landmarks are:
+- **Landmark clicking:** a local web tool shows each camera's player-free background image: the
+  per-pixel median of about 60 frames sampled across the take. The image is shown raw (still
+  distorted). The wireframe and ghost markers are drawn through the lens model, so court lines
+  curve with the lens rather than the image being straightened. The user clicks landmarks,
+  aiming for 12–20 per camera, on the *centre* of each 50 mm line. Once 6 or more are placed,
+  the tool solves the pose and shows the fitted wireframe, per-point residuals and ghost
+  markers for the rest. The landmarks are:
   - front-wall/floor corners
   - where the tin, service line and front out line meet each side wall
   - short line and half-court line endpoints, and service-box corners
-  - where the side-wall out line meets the floor and front wall
+  - back-wall/floor corners and back out-line ends (if visible)
 
-  Frames are chosen with no players covering the court lines.
-- **Pose solve:** per camera, `solvePnP` (with RANSAC) on the clicked points using the factory
-  intrinsics, then Levenberg–Marquardt refinement.
+  Landmark coordinates are line centres, derived from the regulation edge dimensions.
+- **Pose solve:** per camera, SQPnP on the clicked points using the factory intrinsics, then
+  Levenberg–Marquardt refinement. There are too few points for RANSAC to help, so per-point
+  residuals flag bad clicks for the user to fix instead.
 - **Stability check:** court-line alignment is measured by edge correlation at the start, middle
   and end of the take. If a camera moved by more than 1 px, calibrate each segment separately.
 - **Refinement (milestone 5):** a joint adjustment of both poses, with an optional small
