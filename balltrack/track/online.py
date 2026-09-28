@@ -9,9 +9,12 @@ It stops guesses ping-ponging between the ball and look-alikes (shoes, rackets, 
   CONFIRM times can take the output. The output then stays with its track while that track is
   still seen, unless a confirmed challenger is SWITCH_MARGIN times better (hysteresis).
 * Ping-pong: when the top-scoring track keeps swapping (PINGPONG_SWAPS times within
-  PINGPONG_WINDOW frames), the least ball-like track involved has its ball value cut by
+  PINGPONG_WINDOW frames), the least ball-like live track involved has its ball value cut by
   PINGPONG_FACTOR. Ball-like means a high value and fast image motion; shoes and clutter move
-  little.
+  little. This is re-decided every frame, so a ball that briefly looked slow (apex, bounce,
+  before a serve) gets its value back as soon as it flies.
+* Dropouts: if the output track goes unseen, show nothing for up to HOLD frames rather than
+  jumping to another track, unless a confirmed challenger is clearly more ball-like.
 
 ball value = candidate value (P0 * P1 * player factor) x min(1, hits / CONFIRM) x penalty
 """
@@ -27,6 +30,7 @@ SPAWN_MIN = 0.1
 SWITCH_MARGIN = 2.0
 OUT_MIN = 0.05
 PINGPONG_WINDOW, PINGPONG_SWAPS, PINGPONG_FACTOR = 10, 3, 0.1
+HOLD = 3                # frames to show nothing (not jump) while the output track is unseen
 
 
 @dataclass
@@ -92,9 +96,11 @@ class OnlineTracker:
                 self.next_id += 1
                 live[len(self.tracks) - 1] = ci
         self._pingpong(k, live, cands)
-        return self._choose(live, cands)
+        return self._choose(k, live, cands)
 
     def _pingpong(self, k, live, cands):
+        for t in self.tracks:
+            t.penalty = 1.0
         if not live:
             return
         top = max(live, key=lambda ti: cands[live[ti]]["value"])
@@ -102,19 +108,23 @@ class OnlineTracker:
         self.top = [(kk, i) for kk, i in self.top if k - kk < PINGPONG_WINDOW]
         ids = [i for _, i in self.top]
         if sum(a != b for a, b in zip(ids, ids[1:])) >= PINGPONG_SWAPS:
-            involved = [t for t in self.tracks if t.id in set(ids)]
+            involved = [self.tracks[ti] for ti in live if self.tracks[ti].id in set(ids)]
             if len(involved) >= 2:
                 min(involved, key=Track.ballness).penalty = PINGPONG_FACTOR
 
-    def _choose(self, live, cands):
+    def _choose(self, k, live, cands):
         if not live:
             return None
         bv = {ti: self._ball_value(self.tracks[ti], cands[ci]) for ti, ci in live.items()}
         confirmed = [ti for ti in live if self.tracks[ti].hits >= CONFIRM]
         best = max(confirmed, key=bv.get, default=None)
         cur = next((ti for ti in live if self.tracks[ti].id == self.out_id), None)
+        held = next((t for t in self.tracks if t.id == self.out_id and 0 < k - t.k <= HOLD), None)
         if cur is not None and (best is None or best == cur or bv[best] < SWITCH_MARGIN * bv[cur]):
             choice = cur
+        elif cur is None and held is not None and (
+                best is None or self.tracks[best].ballness() < SWITCH_MARGIN * held.ballness()):
+            return None                    # the ball was missed this frame: wait, don't jump
         else:
             choice = best
         if choice is None or bv[choice] < OUT_MIN:

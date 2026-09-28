@@ -56,3 +56,23 @@ def test_is_causal():
     full = track_range(frames, 0, 60)
     prefix = track_range({k: v for k, v in frames.items() if k < 30}, 0, 30)
     assert all(prefix[k] == full[k] for k in range(30))
+
+
+def test_holds_through_a_missed_frame_instead_of_jumping():
+    """The ball is missed for one frame; a confirmed stationary look-alike must not get it."""
+    shoe = c(600.0, 500.0, 0.5)
+    frames = {k: ([ball(k)] if k != 20 else []) + [shoe] for k in range(40)}
+    outs = track_range(frames, 0, 40)
+    assert outs[20] is None
+    assert all(near(outs[k], ball(k)) for k in range(21, 40))
+
+
+def test_pingpong_penalty_is_not_stuck_on_a_slow_ball():
+    """Early on the ball sits still (e.g. before a serve) while junk ping-pongs with it, so the
+    ball briefly looks less ball-like. Once it flies, the penalty must move to the junk."""
+    def ball2(k):
+        return c(300.0, 300.0, 0.3) if k < 8 else c(300.0 + 10 * (k - 8), 300.0, 0.3)
+    junk = c(600.0, 500.0, 0.9)
+    frames = {k: [ball2(k)] + ([junk] if k % 2 else []) for k in range(40)}
+    outs = track_range(frames, 0, 40)
+    assert all(near(outs[k], ball2(k)) for k in range(14, 40))
