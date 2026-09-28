@@ -26,6 +26,7 @@ def main(argv=None):
     s = sub.add_parser("rerank", help="train the candidate re-ranker on your labels, refresh guesses")
     s.add_argument("take")
     s.add_argument("--epochs", type=int, default=40)
+    s.add_argument("--force", action="store_true", help="replace the guesses even if not better")
     for s in sub.choices.values():
         s.add_argument("--segment", help="named time range from track/segments.json")
     a = p.parse_args(argv)
@@ -62,7 +63,7 @@ def main(argv=None):
                   f"{rep['with_stereo']} with stereo suggestions -> {take.labels_dir}")
         elif a.cmd == "rerank":
             from .detect.rerank_model import run_rerank
-            rep = run_rerank(take, a.epochs)
+            rep = run_rerank(take, a.epochs, force=a.force)
             print(f"{rep['ball']} ball / {rep['examples'] - rep['ball']} other examples "
                   f"from {rep['labelled_clips']} labelled clips")
             h = rep.get("holdout")
@@ -73,7 +74,11 @@ def main(argv=None):
                           f"{r['hit']}/{r['visible']}, no guess when no ball {r['quiet']}/{r['invisible']}")
             else:
                 print("not enough labelled clips to hold some out (need 4); trained on all")
-            print(f"refreshed suggestions: {rep['with_stereo']}/{rep['frames']} frames have a cyan guess")
+            if rep["replaced"]:
+                print(f"refreshed suggestions: {rep['with_stereo']}/{rep['frames']} frames have a cyan guess")
+            else:
+                print("kept the current guesses (re-ranked ones not shown better on held-out clips; "
+                      "--force to replace anyway); model saved")
         elif a.cmd == "label":
             from .label.server import serve
             serve(take, a.port)

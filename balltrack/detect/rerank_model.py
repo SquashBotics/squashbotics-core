@@ -81,8 +81,9 @@ def load_scorer(path):
     return make_scorer(model.eval())
 
 
-def run_rerank(take, epochs=40, seed=0, holdout_frac=0.25, workers=8):
-    """Train the re-ranker on the take's labels and regenerate suggestions.json."""
+def run_rerank(take, epochs=40, seed=0, holdout_frac=0.25, workers=8, force=False):
+    """Train the re-ranker on the take's labels; replace suggestions.json only if the re-ranked
+    guesses beat the current ones on held-out labelled clips (or `force`)."""
     from .bootstrap import bootstrap, suggest
     fp, sp = take.labels_dir / "frames.json", take.labels_dir / "suggestions.json"
     if not fp.is_file():
@@ -108,6 +109,11 @@ def run_rerank(take, epochs=40, seed=0, holdout_frac=0.25, workers=8):
                              "after": suggestion_accuracy(fresh, store, pairs)}
     final = train(X, y, epochs, seed)
     save_model(final, take.out_dir / "models" / "reranker.pt")
-    rep = bootstrap(take, seed=seed, workers=workers, scorer=make_scorer(final))
-    report.update(frames=rep["frames"], with_stereo=rep["with_stereo"])
+    h = report.get("holdout")
+    better = h is not None and (h["after"]["hit"] + h["after"]["quiet"]
+                                > h["before"]["hit"] + h["before"]["quiet"])
+    report["replaced"] = bool(force or better)
+    if report["replaced"]:
+        rep = bootstrap(take, seed=seed, workers=workers, scorer=make_scorer(final))
+        report.update(frames=rep["frames"], with_stereo=rep["with_stereo"])
     return report

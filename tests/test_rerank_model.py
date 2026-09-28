@@ -49,10 +49,14 @@ def test_cli_rerank_end_to_end(stereo_take, capsys):
         for c in ("cam0", "cam1"):
             st.set(c, k, True, *truth[c][k])
     st.save()
+    before = (t.labels_dir / "suggestions.json").read_text()
     assert main(["rerank", str(take_dir), "--epochs", "2"]) == 0
     out = capsys.readouterr().out
-    assert "not enough labelled clips" in out and "refreshed suggestions" in out
+    assert "not enough labelled clips" in out and "kept the current guesses" in out
+    assert (t.labels_dir / "suggestions.json").read_text() == before     # unproven -> untouched
     assert (t.out_dir / "models" / "reranker.pt").is_file()
+    assert main(["rerank", str(take_dir), "--epochs", "2", "--force"]) == 0
+    assert "refreshed suggestions" in capsys.readouterr().out
 
 
 def test_cli_rerank_needs_labels(stereo_take, capsys):
