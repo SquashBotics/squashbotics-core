@@ -37,6 +37,10 @@ def main(argv=None):
     s.add_argument("--no-players", action="store_true")
     s = sub.add_parser("evaluate-players", help="held-out accuracy with vs without the player factor")
     s.add_argument("take")
+    s = sub.add_parser("render", help="video of the ball guesses with a 3D court and players")
+    s.add_argument("take")
+    s.add_argument("--first", type=int)
+    s.add_argument("--no-players", action="store_true")
     for s in sub.choices.values():
         s.add_argument("--segment", help="named time range from track/segments.json")
     a = p.parse_args(argv)
@@ -113,6 +117,18 @@ def main(argv=None):
                 r = tot[name]
                 print(f"{name:7s} player factor: cyan guess on the ball {r['hit']}/{r['visible']}, "
                       f"no guess when no ball {r['quiet']}/{r['invisible']}")
+        elif a.cmd == "render":
+            from .players import players_for
+            from .viz.render import render
+            suffix = "_noplayers" if a.no_players else ""
+            det = take.out_dir / f"detections{suffix}.json"
+            if not det.is_file():
+                raise FileNotFoundError(f"missing {det}: run detect first")
+            d = json.loads(det.read_text())
+            k1 = min(d["k1"], d["k0"] + a.first) if a.first else d["k1"]
+            pl = {c: players_for(take, c, range(d["k0"], k1)) for c in ("cam0", "cam1")}
+            out = render(take, det, take.out_dir / f"tracked{suffix}.mp4", a.first, pl)
+            print(f"wrote {out}")
         elif a.cmd == "label":
             from .label.server import serve
             serve(take, a.port)
