@@ -12,11 +12,20 @@ CENTERS = {"cam0": (0.40, 0.30, 0.50), "cam1": (0.70, 0.30, 0.50)}
 TARGET = (4.0, 9.75, 1.2)
 
 
-def make_video(path, seconds=2.0, offset=0.0):
-    """Write a 960x600 MJPEG mkv test pattern; `offset` shifts its first pts (seconds)."""
-    cmd = ["ffmpeg", "-v", "error", "-y", "-f", "lavfi",
-           "-i", f"testsrc=size=960x600:rate=30:duration={seconds}",
-           "-c:v", "mjpeg", "-q:v", "3"]
+def make_video(path, seconds=2.0, offset=0.0, static=False):
+    """Write a 960x600 MJPEG mkv test pattern; `offset` shifts its first pts (seconds).
+
+    testsrc animates (scrolling gradient, counter); `static=True` loops its first frame as a
+    still image instead, for tests that need an unchanging view.
+    """
+    if static:
+        still = Path(path).with_suffix(".still.png")
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                        "testsrc=size=960x600:rate=30", "-frames:v", "1", str(still)], check=True)
+        src = ["-loop", "1", "-framerate", "30", "-t", str(seconds), "-i", str(still)]
+    else:
+        src = ["-f", "lavfi", "-i", f"testsrc=size=960x600:rate=30:duration={seconds}"]
+    cmd = ["ffmpeg", "-v", "error", "-y", *src, "-c:v", "mjpeg", "-q:v", "3"]
     if offset:
         cmd += ["-output_ts_offset", str(offset)]
     subprocess.run(cmd + [str(path)], check=True)

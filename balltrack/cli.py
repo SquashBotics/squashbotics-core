@@ -1,0 +1,46 @@
+"""`python -m balltrack <stage> <take_dir>`."""
+import argparse
+import sys
+
+from .take import Take
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="balltrack")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("calib-frames", help="median backgrounds + rig stability check")
+    s.add_argument("take")
+    s.add_argument("--n", type=int, default=60, help="frames in the median")
+    s = sub.add_parser("calib-click", help="open the landmark click tool")
+    s.add_argument("take")
+    s.add_argument("--port", type=int, default=8765)
+    s = sub.add_parser("calib-solve", help="solve camera poses from clicks")
+    s.add_argument("take")
+    a = p.parse_args(argv)
+
+    from .calib.commands import CalibrationError, calib_frames, calib_solve
+    try:
+        take = Take(a.take)
+        if a.cmd == "calib-frames":
+            rep = calib_frames(take, a.n)
+            for cam, r in rep.items():
+                flag = "  <-- MOVED: calibrate segments separately" if r["moved"] else ""
+                print(f"{cam}: max drift {r['max_shift_px']:.2f} px{flag}")
+            print(f"median images in {take.calib_dir}")
+        elif a.cmd == "calib-click":
+            from .calib.server import serve
+            serve(take, a.port)
+        elif a.cmd == "calib-solve":
+            rep = calib_solve(take)
+            for cam in ("cam0", "cam1"):
+                r = rep[cam]
+                print(f"{cam}: RMS {r['rms_px']:.2f} px over {r['n_points']} points, "
+                      f"camera at {[round(x, 3) for x in r['center_m']]} m")
+            e = rep["depth_err_m_per_px"]
+            print(f"baseline {rep['baseline_m'] * 100:.1f} cm -> depth error per px of detection "
+                  f"error: {e['5m'] * 100:.0f} cm at 5 m, {e['9m'] * 100:.0f} cm at 9 m")
+            print(f"wrote {take.cameras_path}")
+    except (CalibrationError, FileNotFoundError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    return 0
