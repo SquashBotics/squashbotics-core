@@ -1,0 +1,126 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Court calibration</title>
+<style>
+  body { margin: 0; font: 13px system-ui, sans-serif; display: flex; height: 100vh; background: #111; color: #ddd; }
+  #side { width: 290px; overflow: auto; padding: 8px; border-right: 1px solid #333; flex: none; }
+  #main { flex: 1; overflow: auto; }
+  canvas#cv { display: block; cursor: crosshair; }
+  .lm { padding: 2px 6px; cursor: pointer; border-radius: 3px; display: flex; justify-content: space-between; }
+  .lm.sel { background: #235; }
+  .lm.done { color: #8e8; }
+  .bad { color: #f77; }
+  #loupe { position: fixed; right: 12px; bottom: 12px; border: 2px solid #fff; image-rendering: pixelated; }
+  button.on { background: #235; color: #fff; }
+  p.help { color: #999; line-height: 1.4; }
+</style></head>
+<body>
+<div id="side">
+  <div><button data-cam="cam0">cam0</button> <button data-cam="cam1">cam1</button></div>
+  <h3 id="status"></h3>
+  <div id="list"></div>
+  <p class="help">Pick a landmark (or press <b>N</b> for the next unplaced one), then click the
+  <b>centre of the line</b> at that spot. Drag markers to adjust; arrow keys nudge the selected
+  marker by ¼ px; <b>Delete</b> removes it. With 6+ points the fitted court is drawn in yellow
+  and red crosses show where every landmark should be. Aim for 12–20 spread-out points and
+  residuals under ~1.5 px.</p>
+</div>
+<div id="main"><canvas id="cv"></canvas></div>
+<canvas id="loupe" width="220" height="220"></canvas>
+<script>
+const Z = 1.5, LZ = 8;                        // canvas zoom, loupe zoom
+const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
+const lp = document.getElementById('loupe'), lctx = lp.getContext('2d');
+let state, cam = 'cam0', sel = null, drag = null, last = [0, 0];
+const img = {}, fit = {};
+// OpenCV pixel centres are integers; canvas pixel i spans [i, i+1).
+const toS = u => (u + 0.5) * Z, toU = x => x / Z - 0.5;
+
+async function init() {
+  state = await (await fetch('/api/state')).json();
+  for (const c of ['cam0', 'cam1']) {
+    img[c] = new Image(); img[c].src = '/img/' + c + '.png'; await img[c].decode();
+  }
+  cv.width = state.image_size[0] * Z; cv.height = state.image_size[1] * Z;
+  document.querySelectorAll('button[data-cam]').forEach(b => b.onclick = () => { cam = b.dataset.cam; sel = null; render(); });
+  for (const c of ['cam0', 'cam1']) await post(c);
+  render();
+}
+async function post(c) {
+  const r = await fetch('/api/clicks', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ cam: c, clicks: state.clicks[c] }) });
+  fit[c] = await r.json();
+}
+const clicks = () => state.clicks[cam];
+const names = () => Object.keys(state.landmarks);
+
+function render() {
+  document.querySelectorAll('button[data-cam]').forEach(b => b.classList.toggle('on', b.dataset.cam === cam));
+  const f = fit[cam], n = Object.keys(clicks()).length;
+  document.getElementById('status').textContent =
+    f && f.solved ? `${cam}: RMS ${f.rms.toFixed(2)} px · ${n} points`
+    : f && f.error ? `${cam}: ${f.error}` : `${cam}: ${n} / 6 points`;
+  const list = document.getElementById('list'); list.innerHTML = '';
+  for (const name of names()) {
+    const d = document.createElement('div');
+    d.className = 'lm' + (name === sel ? ' sel' : '') + (name in clicks() ? ' done' : '');
+    const r = f && f.solved && f.residuals[name] !== undefined ? f.residuals[name] : null;
+    d.innerHTML = `<span>${name}</span><span class="${r > 3 ? 'bad' : ''}">${r === null ? '' : r.toFixed(1) + ' px'}</span>`;
+    d.onclick = () => { sel = name; render(); };
+    list.appendChild(d);
+  }
+  ctx.drawImage(img[cam], 0, 0, cv.width, cv.height);
+  ctx.font = '12px system-ui';
+  if (f && f.solved) {
+    ctx.strokeStyle = 'rgba(255,220,0,0.85)'; ctx.lineWidth = 1;
+    for (const pl of f.wireframe) {
+      ctx.beginPath();
+      pl.forEach(([u, v], i) => i ? ctx.lineTo(toS(u), toS(v)) : ctx.moveTo(toS(u), toS(v)));
+      ctx.stroke();
+    }
+    for (const [name, [u, v]] of Object.entries(f.projected)) {
+      ctx.strokeStyle = '#f44'; cross(toS(u), toS(v), 5);
+      if (!(name in clicks())) { ctx.fillStyle = '#f99'; ctx.fillText(name, toS(u) + 6, toS(v) - 6); }
+    }
+  }
+  for (const [name, [u, v]] of Object.entries(clicks())) {
+    ctx.strokeStyle = ctx.fillStyle = name === sel ? '#0ff' : '#0f0';
+    ctx.beginPath(); ctx.arc(toS(u), toS(v), 6, 0, 2 * Math.PI); ctx.stroke();
+    ctx.fillText(name, toS(u) + 8, toS(v) + 14);
+  }
+  loupe(last);
+}
+function cross(x, y, s) { ctx.beginPath(); ctx.moveTo(x - s, y); ctx.lineTo(x + s, y); ctx.moveTo(x, y - s); ctx.lineTo(x, y + s); ctx.stroke(); }
+function evUV(e) { const r = cv.getBoundingClientRect(); return [toU(e.clientX - r.left), toU(e.clientY - r.top)]; }
+function hit(p) {
+  for (const [name, q] of Object.entries(clicks())) if (Math.hypot(q[0] - p[0], q[1] - p[1]) < 8 / Z) return name;
+  return null;
+}
+cv.onmousedown = e => {
+  const p = evUV(e), h = hit(p);
+  if (h) { sel = drag = h; render(); return; }
+  if (sel) { clicks()[sel] = p; drag = sel; render(); }
+};
+cv.onmousemove = e => { last = evUV(e); if (drag) { clicks()[drag] = last; render(); } else loupe(last); };
+window.onmouseup = async () => { if (drag) { drag = null; await post(cam); render(); } };
+window.onkeydown = async e => {
+  const nudge = { ArrowLeft: [-0.25, 0], ArrowRight: [0.25, 0], ArrowUp: [0, -0.25], ArrowDown: [0, 0.25] }[e.key];
+  if (nudge && sel in clicks()) {
+    e.preventDefault(); clicks()[sel] = [clicks()[sel][0] + nudge[0], clicks()[sel][1] + nudge[1]];
+    last = clicks()[sel]; await post(cam); render();
+  } else if ((e.key === 'Delete' || e.key === 'Backspace') && sel in clicks()) {
+    delete clicks()[sel]; await post(cam); render();
+  } else if (e.key === 'n' || e.key === 'N') {
+    sel = names().find(n => !(n in clicks())) || null; render();
+  }
+};
+function loupe([u, v]) {
+  const s = lp.width / LZ;
+  lctx.imageSmoothingEnabled = false;
+  lctx.fillStyle = '#000'; lctx.fillRect(0, 0, lp.width, lp.height);
+  lctx.drawImage(img[cam], u + 0.5 - s / 2, v + 0.5 - s / 2, s, s, 0, 0, lp.width, lp.height);
+  const c = lp.width / 2; lctx.strokeStyle = '#f0f';
+  lctx.beginPath(); lctx.moveTo(c, c - 10); lctx.lineTo(c, c + 10); lctx.moveTo(c - 10, c); lctx.lineTo(c + 10, c); lctx.stroke();
+}
+init();
+</script>
+</body></html>
