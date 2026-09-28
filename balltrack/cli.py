@@ -1,5 +1,6 @@
 """`python -m balltrack <stage> <take_dir>`."""
 import argparse
+import json
 import sys
 
 from .take import CAMS, Take
@@ -27,6 +28,15 @@ def main(argv=None):
     s.add_argument("take")
     s.add_argument("--epochs", type=int, default=40)
     s.add_argument("--force", action="store_true", help="replace the guesses even if not better")
+    s = sub.add_parser("players", help="detect players/rackets (cached) for the session or first N pairs")
+    s.add_argument("take")
+    s.add_argument("--first", type=int)
+    s = sub.add_parser("detect", help="ball guesses for every pair (resumable)")
+    s.add_argument("take")
+    s.add_argument("--first", type=int)
+    s.add_argument("--no-players", action="store_true")
+    s = sub.add_parser("evaluate-players", help="held-out accuracy with vs without the player factor")
+    s.add_argument("take")
     for s in sub.choices.values():
         s.add_argument("--segment", help="named time range from track/segments.json")
     a = p.parse_args(argv)
@@ -79,6 +89,30 @@ def main(argv=None):
             else:
                 print("kept the current guesses (re-ranked ones not shown better on held-out clips; "
                       "--force to replace anyway); model saved")
+        elif a.cmd == "players":
+            from .players import players_for
+            if a.first:
+                k0, k1 = take.pair_range()
+                pairs = list(range(k0, min(k1, k0 + a.first)))
+            else:
+                clips = json.loads((take.labels_dir / "frames.json").read_text())["clips"]
+                pairs = [k for c in clips for k in c["pairs"]]
+            for cam in ("cam0", "cam1"):
+                got = players_for(take, cam, pairs)
+                n = sum(len(fp.people) for fp in got.values())
+                print(f"{cam}: {len(got)} frames, {n / max(len(got), 1):.2f} people/frame")
+        elif a.cmd == "detect":
+            from .detect.run import detect_range, teleports
+            res = detect_range(take, a.first, use_players=not a.no_players)
+            print(f"{sum(v is not None for v in res.values())}/{len(res)} pairs with a guess; "
+                  f"{teleports(res)} teleports (> 0.8 m between consecutive frames)")
+        elif a.cmd == "evaluate-players":
+            from .detect.run import evaluate_players
+            tot = evaluate_players(take)
+            for name in ("without", "with"):
+                r = tot[name]
+                print(f"{name:7s} player factor: cyan guess on the ball {r['hit']}/{r['visible']}, "
+                      f"no guess when no ball {r['quiet']}/{r['invisible']}")
         elif a.cmd == "label":
             from .label.server import serve
             serve(take, a.port)
