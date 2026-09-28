@@ -60,3 +60,39 @@ def test_mask_excludes_region():
     cv2.circle(vign, (480, 300), 280, (170, 170, 170), -1)
     vm = valid_mask(vign)
     assert vm[300, 480] and not vm[5, 5]
+
+
+def test_ignores_dot_next_to_untextured_player():
+    """A plain-coloured player shows no three-frame motion inside its body, only at its
+    edges; it must still be recognised (it differs from the background) and excluded."""
+    def frames(dot_xs, player=True):
+        out = []
+        for i, x in enumerate(dot_xs):
+            f = np.full((600, 960), BG, np.uint8)
+            cv2.circle(f, (x, 300), 2, 40, -1)
+            if player:
+                px = 600 + 10 * i
+                f[250:400, px:px + 80] = 70           # uniform grey body
+            out.append(cv2.cvtColor(f, cv2.COLOR_GRAY2BGR))
+        return out
+    # body spans x 610..690 in the middle frame; the dot's centre is 13 px from it
+    assert motion_candidates(*frames([590, 597, 604]), _bg()) == []
+    found = motion_candidates(*frames([150, 250, 350]), _bg())
+    assert len(found) == 1 and abs(found[0][0] - 250) < 0.5
+
+
+def test_rejects_thin_racket_arcs_but_keeps_motion_streaks():
+    def frames(draw):
+        out = []
+        for i in range(3):
+            f = np.full((600, 960), BG, np.uint8)
+            draw(f, i)
+            out.append(cv2.cvtColor(f, cv2.COLOR_GRAY2BGR))
+        return out
+    # a racket frame fragment: thin dark arc sweeping across the view
+    arc = lambda f, i: cv2.ellipse(f, (300 + 60 * i, 300), (30, 22), 0, 180, 300, 60, 2)
+    assert motion_candidates(*frames(arc), _bg()) == []
+    # a fast ball blurred into a short streak (about 3:1) must survive
+    streak = lambda f, i: cv2.ellipse(f, (300 + 40 * i, 300), (6, 2), 0, 0, 360, 40, -1)
+    found = motion_candidates(*frames(streak), _bg())
+    assert len(found) == 1 and abs(found[0][0] - 340) < 0.5
