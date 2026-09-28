@@ -175,6 +175,45 @@ committed to git.
   0.3 m margin.
 - Unmatched candidates are kept as single-camera observations for the tracker.
 
+## 3b. Player-aware rejection (added 2026-09-28)
+
+Most wrong guesses are on a player: shoes, clothing, limbs or the racket. So players are
+detected explicitly, and candidates on them are strongly down-weighted.
+
+- **Player detection** (`balltrack/players.py`, the only file tied to a model). Per frame and
+  camera it produces:
+  - people: 17 COCO keypoints, a box, and a body outline polygon
+  - rackets: a box and an outline polygon
+
+  It is currently Ultralytics YOLO11 pose + segmentation. **That is AGPL-licensed: swap it for a
+  permissive model (e.g. RTMPose/RTMDet) before any commercial release.** Results are cached per
+  take in `track/players/cam{0,1}.json`.
+- **3D bodies** (`balltrack/bodies.py`):
+  - People are paired across cameras by keypoint consistency, meaning a median reprojection
+    error under 10 px over at least 4 joints.
+  - Their joints are triangulated and the body is modelled as capsules:
+    - limbs 0.10–0.14 m in radius, torso 0.20–0.22 m, head 0.15 m
+    - each ankle to the floor, 0.15 m (covers shoes)
+  - A racket seen in both cameras becomes a capsule (0.22 m) from the nearest wrist to just
+    past the racket's centre.
+- **Down-weighting.** Each stereo candidate's P0·P1 is multiplied by a factor based on its 3D
+  distance to the nearest capsule surface:
+
+  | Near | Within 0.15 m | 0.15–0.40 m | Beyond 0.40 m |
+  |---|---|---|---|
+  | A body | ×0.02 | linear ramp to ×1 | ×1 |
+  | A racket | ×0.3 | linear ramp to ×1 | ×1 |
+
+  The racket factor is softer because the ball really is on the racket at a hit. A ball passing
+  in front of a player keeps its score, because it isn't near them in 3D. People seen in only
+  one camera fall back to 2D: a candidate inside or within 4 px of that outline gets ×0.05.
+- **Measurement.**
+  - Held-out labelled clips: accuracy with and without the player factor (the same reranker
+    trained per split, several splits).
+  - Teleport count: consecutive frames whose guesses are more than 0.8 m apart, over the first
+    minute of segment B.
+  - A re-rendered video with outlines and skeletons drawn.
+
 ## 4. Tracking
 
 - **Motion model:** gravity plus quadratic drag, `a = g − k|v|v`. k starts at ½ρC_dA/m ≈ 0.016 m⁻¹ (a standard 40 mm, 24 g

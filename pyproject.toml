@@ -7,6 +7,7 @@ dependencies = [
     "numpy>=2.0",
     "opencv-python-headless>=4.10",
     "torch>=2.14.0",
+    "ultralytics>=8.4.165",
 ]
 
 [dependency-groups]
@@ -21,3 +22,8 @@ packages = ["balltrack"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.uv]
+# ultralytics depends on opencv-python; we already ship opencv-python-headless (same cv2
+# module). Installing both makes cv2 depend on install order, so drop the GUI build.
+override-dependencies = ["opencv-python; sys_platform == 'never'"]
