@@ -49,8 +49,12 @@ def _elongation(xs, ys):
     return float(np.sqrt(ev[1] / ev[0]))
 
 
-def motion_candidates(prev, cur, nxt, background, mask=None, k=3):
-    """Up to k (u, v, score) ball candidates in `cur`, best (strongest motion) first."""
+def motion_candidates(prev, cur, nxt, background, mask=None, k=3, exclude_players=True):
+    """Up to k (u, v, score) ball candidates in `cur`, best (strongest motion) first.
+
+    exclude_players=False keeps candidates near people (for the learned re-ranker, which
+    rejects player fragments itself and would otherwise never see balls near a racket).
+    """
     gp, gc, gn, gb = _gray(prev), _gray(cur), _gray(nxt), _gray(background)
     d = np.minimum(np.abs(gc - gp), np.abs(gc - gn))
     moving = d > DIFF_THRESH
@@ -78,7 +82,7 @@ def motion_candidates(prev, cur, nxt, background, mask=None, k=3):
         wts = d[y:y + h, x:x + w][sel].astype(float)
         u = x + float((xs * wts).sum() / wts.sum())
         v = y + float((ys * wts).sum() / wts.sum())
-        if near_player[int(round(v)), int(round(u))] or _elongation(xs, ys) > MAX_ELONGATION:
+        if (exclude_players and near_player[int(round(v)), int(round(u))]) or _elongation(xs, ys) > MAX_ELONGATION:
             continue
         dark = float(gb[y:y + h, x:x + w][sel].mean() - gc[y:y + h, x:x + w][sel].mean())
         if dark < MIN_DARK:

@@ -13,8 +13,8 @@ from ..take import CAMS
 from .motion import motion_candidates, neighbours, valid_mask
 
 PATCH = 24
-K_ALL = 30          # candidates considered per camera when a scorer is available
-SHORTLIST = 10      # most ball-like per camera that are tried as stereo pairs
+K_ALL = 60          # candidates considered per camera when a scorer is available
+SHORTLIST = 15      # most ball-like per camera that are tried as stereo pairs
 MIN_PAIR = 0.25     # p0 * p1 below this -> no stereo suggestion
 RADIUS = 3.0        # px: a candidate this close to a label is "the ball"
 
@@ -78,7 +78,7 @@ def training_set(take, store, clip_of, k=K_ALL, radius=RADIUS):
                 continue
             a, b = neighbours(p, n)
             fr = (fs.frame(a), fs.frame(p), fs.frame(b))
-            pts = [cand[:2] for cand in motion_candidates(*fr, bg, mask, k=k)]
+            pts = [cand[:2] for cand in motion_candidates(*fr, bg, mask, k=k, exclude_players=False)]
             ys = [bool(lab["visible"] and np.hypot(u - lab["u"], v - lab["v"]) <= radius)
                   for u, v in pts]
             if lab["visible"] and not any(ys):

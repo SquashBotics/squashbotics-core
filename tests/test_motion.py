@@ -96,3 +96,19 @@ def test_rejects_thin_racket_arcs_but_keeps_motion_streaks():
     streak = lambda f, i: cv2.ellipse(f, (300 + 40 * i, 300), (6, 2), 0, 0, 360, 40, -1)
     found = motion_candidates(*frames(streak), _bg())
     assert len(found) == 1 and abs(found[0][0] - 340) < 0.5
+
+
+def test_player_exclusion_can_be_turned_off():
+    """With a learned re-ranker downstream, balls near players must stay candidates."""
+    def frames(dot_xs):
+        out = []
+        for i, x in enumerate(dot_xs):
+            f = np.full((600, 960), BG, np.uint8)
+            cv2.circle(f, (x, 300), 2, 40, -1)
+            f[250:400, 600 + 10 * i:680 + 10 * i] = 70
+            out.append(cv2.cvtColor(f, cv2.COLOR_GRAY2BGR))
+        return out
+    fr = frames([590, 597, 604])
+    assert motion_candidates(*fr, _bg()) == []
+    found = motion_candidates(*fr, _bg(), exclude_players=False, k=30)
+    assert any(abs(u - 597) < 0.5 and abs(v - 300) < 0.5 for u, v, _ in found)

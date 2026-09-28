@@ -59,7 +59,7 @@ def suggest(take, pairs, scorer=None, workers=8):
             if scorer is None:
                 cands[c] = motion_candidates(*fr, bg, mask)
             else:
-                cands[c] = motion_candidates(*fr, bg, mask, k=K_ALL)
+                cands[c] = motion_candidates(*fr, bg, mask, k=K_ALL, exclude_players=False)
                 probs[c] = scorer(patch_stack(*fr, bg, cands[c]))
         if scorer is not None:
             return k, pick_suggestion(cands, probs, cams)
