@@ -203,6 +203,12 @@ detected explicitly, and candidates on them are strongly down-weighted.
   |---|---|---|---|
   | A body | ×0.02 | linear ramp to ×1 | ×1 |
   | A shoe (ankle-to-floor capsule) | ×0.0067 (a third of the body factor) | linear ramp to ×1 | ×1 |
+
+  Shoes are also caught **in 2D**. With side-by-side cameras, a heel in one view and a toe in
+  the other can pass the stereo check yet triangulate 0.4–1.3 m off. So a candidate within a
+  shoe-sized radius of an ankle keypoint **in both images** gets ×0.0067. The radius is 0.6 ×
+  that player's shin length in px, and at least 12 px. The rule doesn't apply if the candidate
+  is more than 1.5 m from the feet in 3D (a ball rolling in front).
   | A racket | ×0.3 | linear ramp to ×1 | ×1 |
 
   The racket factor is softer because the ball really is on the racket at a hit. A ball passing

@@ -18,6 +18,11 @@ BODY_NEAR, BODY_FAR = 0.15, 0.40
 BODY_FACTOR, RACKET_FACTOR = 0.02, 0.3
 FOOT_FACTOR = BODY_FACTOR / 3   # shoes: the commonest look-alike, and the ball never rests on one
 LOOSE_FACTOR, LOOSE_MARGIN = 0.05, 4.0
+# Shoes in 2D: side-by-side cameras make heel-in-one-view / toe-in-the-other stereo matches that
+# triangulate 0.4-1.3 m off, so "on a shoe" is judged in the images: within a shoe-sized radius
+# (a fraction of that player's shin length in px) of an ankle in BOTH views, unless the candidate
+# is clearly elsewhere in 3D.
+FOOT_2D_FRACTION, FOOT_2D_MIN_PX, FOOT_2D_MAX_3D = 0.6, 12.0, 1.5
 
 
 def triangulate_person(p0, p1, cam0, cam1):
@@ -103,11 +108,26 @@ class Scene:
     rackets: list       # racket capsules
     loose: dict         # cam -> outlines of people seen only in that camera
     feet: list = field(default_factory=list)   # shoe capsules (also part of `bodies`)
+    ankles2d: dict = field(default_factory=dict)  # cam -> [(u, v, radius_px)] for every person
 
     def __eq__(self, other):   # capsules hold arrays; compare structure for tests
         return (isinstance(other, Scene) and len(self.bodies) == len(other.bodies)
                 and len(self.rackets) == len(other.rackets) and len(self.feet) == len(other.feet)
                 and self.loose == other.loose)
+
+
+def _ankles2d(people):
+    out = []
+    for p in people:
+        k = p.keypoints
+        for ankle, knee in ((15, 13), (16, 14)):
+            if k[ankle][2] < KP_CONF:
+                continue
+            r = FOOT_2D_MIN_PX
+            if k[knee][2] >= KP_CONF:
+                r = max(r, FOOT_2D_FRACTION * float(np.hypot(k[knee][0] - k[ankle][0], k[knee][1] - k[ankle][1])))
+            out.append((float(k[ankle][0]), float(k[ankle][1]), r))
+    return out
 
 
 def build_scene(fp0, fp1, cam0, cam1):
@@ -118,7 +138,8 @@ def build_scene(fp0, fp1, cam0, cam1):
              "cam1": [p.polygon for j, p in enumerate(fp1.people) if j not in m1 and p.polygon]}
     return Scene([c for X in joints for c in body_capsules(X)],
                  racket_capsules(fp0.rackets, fp1.rackets, joints, cam0, cam1), loose,
-                 [c for X in joints for c in foot_capsules(X)])
+                 [c for X in joints for c in foot_capsules(X)],
+                 {"cam0": _ankles2d(fp0.people), "cam1": _ankles2d(fp1.people)})
 
 
 def _ramp(d, lo):
@@ -131,6 +152,10 @@ def ball_factor(scene, X, uv):
     f = min(_ramp(capsule_distance(X, scene.bodies), BODY_FACTOR),
             _ramp(capsule_distance(X, scene.feet), FOOT_FACTOR),
             _ramp(capsule_distance(X, scene.rackets), RACKET_FACTOR))
+    near_ankle = all(any(np.hypot(uv[c][0] - a, uv[c][1] - b) <= r for a, b, r in scene.ankles2d.get(c, []))
+                     for c in ("cam0", "cam1"))
+    if near_ankle and (not scene.feet or capsule_distance(X, scene.feet) <= FOOT_2D_MAX_3D):
+        f = min(f, FOOT_FACTOR)
     for cam, polys in scene.loose.items():
         pt = tuple(float(v) for v in uv[cam])
         for poly in polys:

@@ -107,3 +107,23 @@ def test_shoes_get_a_third_of_the_body_factor(synth_cams):
     assert ball_factor(scene, shoe, _uv(synth_cams, shoe)) == pytest.approx(FOOT_FACTOR)
     knee = P[13]                                            # the rest of the body is unchanged
     assert ball_factor(scene, knee, _uv(synth_cams, knee)) == pytest.approx(BODY_FACTOR)
+
+
+def test_shoe_caught_in_2d_even_when_stereo_depth_is_wrong(synth_cams):
+    """Heel in one view + toe in the other passes stereo but lands ~0.7 m off in depth.
+    Being next to an ankle in BOTH images must still mark it as a shoe."""
+    scene, P = _scene_with_player(synth_cams)
+    shoe = P[15] + np.array([0.0, 0.06, -0.05])
+    c0 = synth_cams["cam0"]
+    ray = (shoe - c0.center()) / np.linalg.norm(shoe - c0.center())
+    wrong = shoe + 0.7 * ray                                    # mis-triangulated along the view ray
+    assert ball_factor(scene, wrong, _uv(synth_cams, shoe)) == pytest.approx(FOOT_FACTOR)
+
+
+def test_2d_shoe_rule_ignores_ball_far_in_front(synth_cams):
+    """Overlapping the shoe in both images but 2 m nearer the cameras: a real ball, not a shoe."""
+    scene, P = _scene_with_player(synth_cams)
+    shoe = P[15] + np.array([0.0, 0.06, -0.05])
+    c0 = synth_cams["cam0"]
+    near = c0.center() + 0.55 * (shoe - c0.center())          # ~2.7 m in front of the foot
+    assert ball_factor(scene, near, _uv(synth_cams, shoe)) == 1.0
