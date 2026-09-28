@@ -6,3 +6,5 @@ videos @ ca/
 *.onnx
 .venv/
 __pycache__/
+.superpowers/
+.pytest_cache/

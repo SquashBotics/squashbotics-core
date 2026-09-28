@@ -1,0 +1,51 @@
+import json
+import subprocess
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+SERIALS = {"cam0": "305972320", "cam1": "307897933"}
+# Roughly the real rig: low in the back-left corner, looking toward the front wall.
+CENTERS = {"cam0": (0.40, 0.30, 0.50), "cam1": (0.70, 0.30, 0.50)}
+TARGET = (4.0, 9.75, 1.2)
+
+
+def make_video(path, seconds=2.0, offset=0.0):
+    """Write a 960x600 MJPEG mkv test pattern; `offset` shifts its first pts (seconds)."""
+    cmd = ["ffmpeg", "-v", "error", "-y", "-f", "lavfi",
+           "-i", f"testsrc=size=960x600:rate=30:duration={seconds}",
+           "-c:v", "mjpeg", "-q:v", "3"]
+    if offset:
+        cmd += ["-output_ts_offset", str(offset)]
+    subprocess.run(cmd + [str(path)], check=True)
+
+
+@pytest.fixture
+def intrinsics():
+    from balltrack.camera import load_factory_conf
+    return {cam: load_factory_conf(REPO / "calib" / f"SN{sn}.conf") for cam, sn in SERIALS.items()}
+
+
+@pytest.fixture
+def synth_cams(intrinsics):
+    from balltrack.camera import Camera, look_at
+    cams = {}
+    for cam, center in CENTERS.items():
+        K, dist = intrinsics[cam]
+        rvec, tvec = look_at(np.array(center), np.array(TARGET))
+        cams[cam] = Camera(K, dist, rvec, tvec)
+    return cams
+
+
+@pytest.fixture
+def fake_take(tmp_path):
+    """A take directory (name has spaces and @) with info.json and placeholder videos."""
+    d = tmp_path / "videos @ ca" / "take one"
+    d.mkdir(parents=True)
+    info = {"cameras": {"0": {"serial": SERIALS["cam0"]}, "1": {"serial": SERIALS["cam1"]}}}
+    (d / "info.json").write_text(json.dumps(info))
+    for cam in SERIALS:
+        (d / f"{cam}_synced.mkv").touch()
+    return d
