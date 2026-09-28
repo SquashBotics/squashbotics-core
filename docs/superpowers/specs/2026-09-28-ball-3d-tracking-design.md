@@ -130,14 +130,24 @@ committed to git.
 - **Decoding:** up to 3 heatmap peaks per frame, with non-maximum suppression, sub-pixel
   position refinement and a score each. The best-scoring peak is not forced to be the ball; the
   3D stage chooses between candidates.
-- **Initialisation:** pretrained TrackNetV3 weights where the layers match, with the new
-  motion-attention layers initialised fresh.
+- **Initialisation:** pretrained TrackNetV3 weights where the layers match (if the user
+  downloads the checkpoint manually), with the new motion-attention layers initialised
+  fresh. Otherwise train from scratch.
 
 ### Labelling loop
 
-1. **Bootstrap:** sample about 2,000 frames per camera across the take, weighted toward
-   motion-rich (rally) segments. Pre-label them with pretrained TrackNetV3 and a motion
-   detector (background subtraction plus a filter for small, dark, compact blobs).
+1. **Bootstrap:** sample about 2,000 paired frames across the take (or segment), as
+   evenly spread clips of 16 consecutive pairs.
+   - **Held-out clips:** clips in the last 15% of the time range are held out for evaluation.
+   - **Pre-labelling:**
+     - A three-frame motion detector finds small, dark blobs away from large moving regions,
+       which are the players.
+     - A **stereo-consistency filter** keeps only candidate pairs whose triangulated point
+       reprojects within 3 px in both cameras and lies inside the court.
+
+   This replaces the originally planned pretrained-TrackNetV3 pre-labels: the checkpoint's
+   Google Drive download is blocked for automated fetching, and its badminton training
+   domain fits poorly.
 2. **Label tool:** a local web page showing both cameras side by side with the current guess
    marked.
    - Keys:
