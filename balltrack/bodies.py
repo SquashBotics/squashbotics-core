@@ -1,6 +1,6 @@
 """3D player bodies from both cameras' pose keypoints, modelled as capsules, used to answer:
 is this ball candidate actually on a player (shoe, clothing, limb, racket)?"""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import cv2
 import numpy as np
@@ -16,6 +16,7 @@ FOOT_R, RACKET_R = 0.15, 0.22
 WRISTS = (9, 10)
 BODY_NEAR, BODY_FAR = 0.15, 0.40
 BODY_FACTOR, RACKET_FACTOR = 0.02, 0.3
+FOOT_FACTOR = BODY_FACTOR / 3   # shoes: the commonest look-alike, and the ball never rests on one
 LOOSE_FACTOR, LOOSE_MARGIN = 0.05, 4.0
 
 
@@ -51,12 +52,13 @@ def _known(X, j):
     return not np.isnan(X[j]).any()
 
 
+def foot_capsules(X):
+    """Ankle down to the floor on each side: the shoes."""
+    return [(X[j], np.array([X[j][0], X[j][1], 0.0]), FOOT_R) for j in (15, 16) if _known(X, j)]
+
+
 def body_capsules(X):
-    caps = [(X[a], X[b], r) for a, b, r in LIMBS if _known(X, a) and _known(X, b)]
-    for j in (15, 16):                         # ankle down to the floor: shoes
-        if _known(X, j):
-            caps.append((X[j], np.array([X[j][0], X[j][1], 0.0]), FOOT_R))
-    return caps
+    return [(X[a], X[b], r) for a, b, r in LIMBS if _known(X, a) and _known(X, b)] + foot_capsules(X)
 
 
 def _centre(box):
@@ -100,10 +102,12 @@ class Scene:
     bodies: list        # capsules of people seen in both cameras
     rackets: list       # racket capsules
     loose: dict         # cam -> outlines of people seen only in that camera
+    feet: list = field(default_factory=list)   # shoe capsules (also part of `bodies`)
 
     def __eq__(self, other):   # capsules hold arrays; compare structure for tests
         return (isinstance(other, Scene) and len(self.bodies) == len(other.bodies)
-                and len(self.rackets) == len(other.rackets) and self.loose == other.loose)
+                and len(self.rackets) == len(other.rackets) and len(self.feet) == len(other.feet)
+                and self.loose == other.loose)
 
 
 def build_scene(fp0, fp1, cam0, cam1):
@@ -113,7 +117,8 @@ def build_scene(fp0, fp1, cam0, cam1):
     loose = {"cam0": [p.polygon for i, p in enumerate(fp0.people) if i not in m0 and p.polygon],
              "cam1": [p.polygon for j, p in enumerate(fp1.people) if j not in m1 and p.polygon]}
     return Scene([c for X in joints for c in body_capsules(X)],
-                 racket_capsules(fp0.rackets, fp1.rackets, joints, cam0, cam1), loose)
+                 racket_capsules(fp0.rackets, fp1.rackets, joints, cam0, cam1), loose,
+                 [c for X in joints for c in foot_capsules(X)])
 
 
 def _ramp(d, lo):
@@ -124,6 +129,7 @@ def ball_factor(scene, X, uv):
     """Multiplier on P(ball) for a stereo candidate at X; uv = {cam: (u, v)}."""
     X = np.asarray(X, float)
     f = min(_ramp(capsule_distance(X, scene.bodies), BODY_FACTOR),
+            _ramp(capsule_distance(X, scene.feet), FOOT_FACTOR),
             _ramp(capsule_distance(X, scene.rackets), RACKET_FACTOR))
     for cam, polys in scene.loose.items():
         pt = tuple(float(v) for v in uv[cam])

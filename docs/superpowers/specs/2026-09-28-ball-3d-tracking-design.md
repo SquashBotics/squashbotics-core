@@ -202,6 +202,7 @@ detected explicitly, and candidates on them are strongly down-weighted.
   | Near | Within 0.15 m | 0.15–0.40 m | Beyond 0.40 m |
   |---|---|---|---|
   | A body | ×0.02 | linear ramp to ×1 | ×1 |
+  | A shoe (ankle-to-floor capsule) | ×0.0067 (a third of the body factor) | linear ramp to ×1 | ×1 |
   | A racket | ×0.3 | linear ramp to ×1 | ×1 |
 
   The racket factor is softer because the ball really is on the racket at a hit. A ball passing

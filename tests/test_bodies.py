@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from balltrack.bodies import (BODY_FACTOR, LOOSE_FACTOR, RACKET_FACTOR, Scene, ball_factor,
+from balltrack.bodies import (BODY_FACTOR, FOOT_FACTOR, LOOSE_FACTOR, RACKET_FACTOR, Scene, ball_factor,
                               body_capsules, build_scene, capsule_distance, match_people)
 from balltrack.players import FramePlayers, Person, Racket
 
@@ -98,3 +98,12 @@ def test_empty_scene_is_neutral(synth_cams):
     X = np.array([3.0, 6.0, 1.0])
     assert scene == Scene([], [], {"cam0": [], "cam1": []})
     assert ball_factor(scene, X, _uv(synth_cams, X)) == 1.0
+
+
+def test_shoes_get_a_third_of_the_body_factor(synth_cams):
+    scene, P = _scene_with_player(synth_cams)
+    shoe = P[15] + np.array([0.0, 0.06, -0.05])          # just in front of the ankle, near the floor
+    assert FOOT_FACTOR == pytest.approx(BODY_FACTOR / 3)
+    assert ball_factor(scene, shoe, _uv(synth_cams, shoe)) == pytest.approx(FOOT_FACTOR)
+    knee = P[13]                                            # the rest of the body is unchanged
+    assert ball_factor(scene, knee, _uv(synth_cams, knee)) == pytest.approx(BODY_FACTOR)
