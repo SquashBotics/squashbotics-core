@@ -1,0 +1,8 @@
+.DS_Store
+videos @ ca/
+*.mkv
+*.pt
+*.pth
+*.onnx
+.venv/
+__pycache__/
