@@ -16,11 +16,13 @@ def main(argv=None):
     s.add_argument("--port", type=int, default=8765)
     s = sub.add_parser("calib-solve", help="solve camera poses from clicks")
     s.add_argument("take")
+    for s in sub.choices.values():
+        s.add_argument("--segment", help="named time range from track/segments.json")
     a = p.parse_args(argv)
 
     from .calib.commands import CalibrationError, calib_frames, calib_solve
     try:
-        take = Take(a.take)
+        take = Take(a.take, a.segment)
         if a.cmd == "calib-frames":
             rep = calib_frames(take, a.n)
             for cam, r in rep.items():
@@ -40,7 +42,7 @@ def main(argv=None):
             print(f"baseline {rep['baseline_m'] * 100:.1f} cm -> depth error per px of detection "
                   f"error: {e['5m'] * 100:.0f} cm at 5 m, {e['9m'] * 100:.0f} cm at 9 m")
             print(f"wrote {take.cameras_path}")
-    except (CalibrationError, FileNotFoundError) as e:
+    except (CalibrationError, FileNotFoundError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
     return 0

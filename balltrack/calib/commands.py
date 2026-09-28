@@ -7,7 +7,7 @@ import numpy as np
 
 from ..camera import save_cameras
 from ..take import CAMS
-from .frames import image_shift, median_background, video_duration
+from .frames import image_shift, median_background
 from .overlay import draw_clicks, draw_court
 from .pose import MIN_POINTS, baseline, depth_error, rms, solve_pose
 
@@ -20,14 +20,16 @@ class CalibrationError(Exception):
 
 
 def calib_frames(take, n=60):
-    """Player-free median image per camera, and how far the view drifted over the take."""
+    """Player-free median image per camera, and how far the view drifted over the take
+    (or over the take's segment)."""
     report = {}
+    t0, t1 = take.time_range()
+    dur = t1 - t0
     for cam in CAMS:
         video = take.video(cam)
-        dur = video_duration(video)
-        cv2.imwrite(str(take.median_path(cam)), median_background(video, 0.0, dur, n))
+        cv2.imwrite(str(take.median_path(cam)), median_background(video, t0, t1, n))
         k = max(3, n // 3)
-        segs = [median_background(video, a * dur, b * dur, k)
+        segs = [median_background(video, t0 + a * dur, t0 + b * dur, k)
                 for a, b in ((0.0, 0.1), (0.45, 0.55), (0.9, 0.99))]
         mid, end = image_shift(segs[0], segs[1]), image_shift(segs[0], segs[2])
         worst = max(math.hypot(*mid), math.hypot(*end))

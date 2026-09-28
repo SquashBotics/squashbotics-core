@@ -1,7 +1,13 @@
-"""File layout of one recorded take and its tracking outputs."""
+"""File layout of one recorded take and its tracking outputs.
+
+A take can be split into named segments (the rig was moved mid-take), defined in
+`track/segments.json` as {"B": {"t0": 63.0, "t1": 307.0}, ...}: seconds from the start of the
+synced videos. With a segment, outputs go under `track/<segment>/`; without, under `track/`.
+"""
 import json
 from pathlib import Path
 
+from .calib.frames import video_duration
 from .camera import load_factory_conf
 
 CAMS = ("cam0", "cam1")
@@ -9,12 +15,30 @@ REPO = Path(__file__).resolve().parents[1]
 
 
 class Take:
-    def __init__(self, path):
+    def __init__(self, path, segment=None):
         self.dir = Path(path)
         for p in [self.dir / "info.json", *(self.video(c) for c in CAMS)]:
             if not p.is_file():
                 raise FileNotFoundError(f"missing {p}")
         self.info = json.loads((self.dir / "info.json").read_text())
+        self.segment = segment
+        if segment is not None and segment not in self.segments():
+            raise ValueError(f"unknown segment {segment!r}; defined in {self.segments_path}: "
+                             f"{sorted(self.segments())}")
+
+    @property
+    def segments_path(self):
+        return self.dir / "track" / "segments.json"
+
+    def segments(self):
+        return json.loads(self.segments_path.read_text()) if self.segments_path.is_file() else {}
+
+    def time_range(self):
+        """(t0, t1) seconds to use: the segment's, or the whole take (shorter camera)."""
+        if self.segment is not None:
+            s = self.segments()[self.segment]
+            return float(s["t0"]), float(s["t1"])
+        return 0.0, min(video_duration(self.video(c)) for c in CAMS)
 
     def video(self, cam):
         return self.dir / f"{cam}_synced.mkv"
@@ -26,8 +50,14 @@ class Take:
         return d
 
     @property
+    def out_dir(self):
+        d = self.track_dir / self.segment if self.segment is not None else self.track_dir
+        d.mkdir(exist_ok=True)
+        return d
+
+    @property
     def calib_dir(self):
-        d = self.track_dir / "calib"
+        d = self.out_dir / "calib"
         d.mkdir(exist_ok=True)
         return d
 
@@ -40,7 +70,7 @@ class Take:
 
     @property
     def cameras_path(self):
-        return self.track_dir / "cameras.json"
+        return self.out_dir / "cameras.json"
 
     def serial(self, cam):
         return str(self.info["cameras"][cam.removeprefix("cam")]["serial"])
