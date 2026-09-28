@@ -16,7 +16,9 @@ PATCH = 24
 K_ALL = 150         # candidates considered per camera when a scorer is available (busy frames have 90-140)
 # Candidate settings for the re-ranker path, shared by training and detection. Recall first:
 # the re-ranker, player factor and tracker reject the extra junk these let through.
-CAND_KW = dict(k=K_ALL, exclude_players=False, max_elongation=8.0, refine=True, split_big=True)
+CAND_KW = dict(k=K_ALL, exclude_players=False, max_elongation=8.0, refine=False, split_big=True)
+# refine=False: measured on 141 labelled frames, darkness re-centring moved candidates away from
+# the ball more often (16%) than closer (10%).
 SHORTLIST = 15      # most ball-like per camera that are tried as stereo pairs
 MIN_PAIR = 0.25     # p0 * p1 below this -> no stereo suggestion
 RADIUS = 3.0        # px: a candidate this close to a label is "the ball"
