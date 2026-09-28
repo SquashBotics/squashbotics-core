@@ -103,7 +103,7 @@ def test_empty_scene_is_neutral(synth_cams):
 def test_shoes_get_a_third_of_the_body_factor(synth_cams):
     scene, P = _scene_with_player(synth_cams)
     shoe = P[15] + np.array([0.0, 0.06, -0.05])          # just in front of the ankle, near the floor
-    assert FOOT_FACTOR == pytest.approx(BODY_FACTOR / 3)
+    assert FOOT_FACTOR == pytest.approx(1e-4)
     assert ball_factor(scene, shoe, _uv(synth_cams, shoe)) == pytest.approx(FOOT_FACTOR)
     knee = P[13]                                            # the rest of the body is unchanged
     assert ball_factor(scene, knee, _uv(synth_cams, knee)) == pytest.approx(BODY_FACTOR)

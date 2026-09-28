@@ -16,7 +16,7 @@ FOOT_R, RACKET_R = 0.15, 0.22
 WRISTS = (9, 10)
 BODY_NEAR, BODY_FAR = 0.15, 0.40
 BODY_FACTOR, RACKET_FACTOR = 0.02, 0.3
-FOOT_FACTOR = BODY_FACTOR / 3   # shoes: the commonest look-alike, and the ball never rests on one
+FOOT_FACTOR = 1e-4   # shoes: the commonest look-alike (user: x0.0001)
 LOOSE_FACTOR, LOOSE_MARGIN = 0.05, 4.0
 # Shoes in 2D: side-by-side cameras make heel-in-one-view / toe-in-the-other stereo matches that
 # triangulate 0.4-1.3 m off, so "on a shoe" is judged in the images: within a shoe-sized radius
