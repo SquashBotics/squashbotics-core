@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 import cv2
 import numpy as np
 
+from ..bodies import ball_factor, build_scene
 from ..stereo import match_candidates
 from ..take import CAMS
 from .motion import motion_candidates, neighbours, valid_mask
@@ -34,9 +35,10 @@ def sample_clips(k0, k1, n_frames, clip_len=CLIP_LEN, val_frac=VAL_FRAC, seed=0)
     return clips
 
 
-def suggest(take, pairs, scorer=None, workers=8):
+def suggest(take, pairs, scorer=None, workers=8, players=None):
     """Candidates and a stereo guess for each pair. With a `scorer` (patches -> P(ball)),
-    candidates are ranked by it and the guess is the most ball-like consistent pair."""
+    candidates are ranked by it and the guess is the most ball-like consistent pair; with
+    `players` ({cam: {pair: FramePlayers}}) too, pairs on players are down-weighted."""
     cams = take.cameras()
     stores = {c: take.frames(c) for c in CAMS}
     n = len(stores["cam0"])
@@ -62,7 +64,11 @@ def suggest(take, pairs, scorer=None, workers=8):
                 cands[c] = motion_candidates(*fr, bg, mask, k=K_ALL, exclude_players=False)
                 probs[c] = scorer(patch_stack(*fr, bg, cands[c]))
         if scorer is not None:
-            return k, pick_suggestion(cands, probs, cams)
+            adjust = None
+            if players is not None:
+                scene = build_scene(players["cam0"][k], players["cam1"][k], cams["cam0"], cams["cam1"])
+                adjust = lambda X, uv: ball_factor(scene, X, uv)
+            return k, pick_suggestion(cands, probs, cams, adjust=adjust)
         m = match_candidates(cands["cam0"], cands["cam1"], cams["cam0"], cams["cam1"])
         best = None
         if m:

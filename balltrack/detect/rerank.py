@@ -38,21 +38,29 @@ def patch_stack(prev, cur, nxt, background, points, size=PATCH):
     return out
 
 
-def pick_suggestion(cands, probs, cams, min_pair=MIN_PAIR, keep=3, shortlist=SHORTLIST):
+def pick_suggestion(cands, probs, cams, min_pair=MIN_PAIR, keep=3, shortlist=SHORTLIST, adjust=None):
     """Suggestion dict for one pair: per-camera candidates ranked by P(ball), plus the stereo
-    pair with the highest P0*P1 among consistent ones (None if below min_pair)."""
+    pair with the highest P0*P1*adjust(X, uv) among consistent ones (None if below min_pair).
+    `adjust` (e.g. bodies.ball_factor) down-weights pairs on players."""
     ranked = {c: sorted(zip(cands[c], probs[c]), key=lambda t: -t[1]) for c in CAMS}
     short = {c: ranked[c][:shortlist] for c in CAMS}
     m = match_candidates([t[0] for t in short["cam0"]], [t[0] for t in short["cam1"]],
                          cams["cam0"], cams["cam1"])
     best = None
     if m:
-        pp = lambda x: float(short["cam0"][x["i"]][1] * short["cam1"][x["j"]][1])
+        def factor(x):
+            if adjust is None:
+                return 1.0
+            uv = {"cam0": short["cam0"][x["i"]][0][:2], "cam1": short["cam1"][x["j"]][0][:2]}
+            return float(adjust(np.asarray(x["X"]), uv))
+        for x in m:
+            x["factor"] = factor(x)
+        pp = lambda x: float(short["cam0"][x["i"]][1] * short["cam1"][x["j"]][1]) * x["factor"]
         b = max(m, key=pp)
         if pp(b) >= min_pair:
             best = {"cam0": [float(v) for v in short["cam0"][b["i"]][0][:2]],
                     "cam1": [float(v) for v in short["cam1"][b["j"]][0][:2]],
-                    "X": b["X"], "err": b["err"], "p": pp(b)}
+                    "X": b["X"], "err": b["err"], "p": pp(b), "factor": b["factor"]}
     out = {c: [[float(t[0][0]), float(t[0][1]), float(t[1])] for t in ranked[c][:keep]] for c in CAMS}
     out["stereo"] = best
     return out

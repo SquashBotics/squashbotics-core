@@ -80,3 +80,15 @@ def test_suggestion_accuracy_accepts_int_keys(tmp_path):
         st.set(c, 1, True, 10, 10)
     fresh = {1: {"stereo": {"cam0": [10, 10], "cam1": [10, 10]}}}
     assert suggestion_accuracy(fresh, st, [1])["hit"] == 1
+
+
+def test_pick_suggestion_adjust_demotes_pair_on_player(synth_cams):
+    c0, c1 = synth_cams["cam0"], synth_cams["cam1"]
+    A, B = np.array([2.0, 6.0, 1.0]), np.array([3.5, 7.0, 1.5])
+    cands = {"cam0": [(*c0.project(A[None])[0], 9.0), (*c0.project(B[None])[0], 5.0)],
+             "cam1": [(*c1.project(A[None])[0], 9.0), (*c1.project(B[None])[0], 5.0)]}
+    probs = {"cam0": np.array([0.95, 0.7]), "cam1": np.array([0.95, 0.7])}
+    on_player = lambda X, uv: 0.02 if np.linalg.norm(np.asarray(X) - A) < 0.1 else 1.0
+    s = pick_suggestion(cands, probs, synth_cams, adjust=on_player)
+    assert np.allclose(s["stereo"]["cam0"], cands["cam0"][1][:2]) and s["stereo"]["factor"] == 1.0
+    assert np.allclose(pick_suggestion(cands, probs, synth_cams)["stereo"]["cam0"], cands["cam0"][0][:2])
