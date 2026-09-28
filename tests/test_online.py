@@ -1,0 +1,58 @@
+import numpy as np
+
+from balltrack.track.online import (CONFIRM, PINGPONG_FACTOR, OnlineTracker, track_range)
+
+
+def c(u, v, value):
+    return {"cam0": [u, v], "cam1": [u + 5.0, v], "X": [u / 100, v / 100, 1.0], "value": value}
+
+
+def ball(k):
+    return c(100.0 + 10 * k, 300.0, 0.6)
+
+
+def near(out, cand, tol=1.0):
+    return out is not None and abs(out["cam0"][0] - cand["cam0"][0]) < tol and abs(out["cam0"][1] - cand["cam0"][1]) < tol
+
+
+def test_shoe_ping_pong_never_wins_and_is_penalised():
+    shoe = c(600.0, 500.0, 0.9)                       # stationary, scores higher than the ball
+    frames = {k: [ball(k)] + ([shoe] if k % 2 else []) for k in range(40)}
+    tr = OnlineTracker()
+    outs = {k: tr.step(k, frames[k]) for k in range(40)}
+    assert all(outs[k] is None for k in range(CONFIRM - 1))      # trust has to be earned
+    assert all(near(outs[k], ball(k)) for k in range(CONFIRM - 1, 40))
+    shoe_track = min(tr.tracks, key=lambda t: np.linalg.norm(t.uv["cam0"] - np.array([600.0, 500.0])))
+    assert shoe_track.penalty == PINGPONG_FACTOR
+
+
+def test_single_far_blip_never_output():
+    frames = {k: [ball(k)] for k in range(20)}
+    frames[10] = [ball(10), c(700.0, 100.0, 0.99)]
+    outs = track_range(frames, 0, 20)
+    assert all(near(outs[k], ball(k)) for k in range(CONFIRM - 1, 20))
+
+
+def test_reacquires_after_gap():
+    new = lambda k: c(800.0 - 12 * k, 200.0, 0.7)
+    frames = {k: [ball(k)] if k < 15 else [] if k < 25 else [new(k)] for k in range(40)}
+    outs = track_range(frames, 0, 40)
+    assert all(outs[k] is None for k in range(15, 25 + CONFIRM - 1))
+    assert all(near(outs[k], new(k)) for k in range(25 + CONFIRM - 1, 40))
+
+
+def test_real_ball_takes_over_from_weak_junk():
+    junk = lambda k: c(500.0 + 0.5 * k, 450.0, 0.2)
+    frames = {k: [junk(k)] + ([ball(k)] if k >= 10 else []) for k in range(40)}
+    outs = track_range(frames, 0, 40)
+    assert near(outs[5], junk(5))
+    assert all(near(outs[k], ball(k)) for k in range(10 + CONFIRM - 1, 40))
+
+
+def test_is_causal():
+    rng = np.random.default_rng(0)
+    frames = {k: [c(float(rng.uniform(0, 900)), float(rng.uniform(0, 600)), float(rng.uniform(0, 1)))
+                  for _ in range(int(rng.integers(0, 4)))] + [ball(k)] for k in range(60)}
+    full = track_range(frames, 0, 60)
+    prefix = track_range({k: v for k, v in frames.items() if k < 30}, 0, 30)
+    assert all(prefix[k] == full[k] for k in range(30))
