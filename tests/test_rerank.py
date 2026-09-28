@@ -92,3 +92,14 @@ def test_pick_suggestion_adjust_demotes_pair_on_player(synth_cams):
     s = pick_suggestion(cands, probs, synth_cams, adjust=on_player)
     assert np.allclose(s["stereo"]["cam0"], cands["cam0"][1][:2]) and s["stereo"]["factor"] == 1.0
     assert np.allclose(pick_suggestion(cands, probs, synth_cams)["stereo"]["cam0"], cands["cam0"][0][:2])
+
+
+def test_pick_suggestion_returns_top_pairs(synth_cams):
+    c0, c1 = synth_cams["cam0"], synth_cams["cam1"]
+    A, B = np.array([2.0, 6.0, 1.0]), np.array([3.5, 7.0, 1.5])
+    cands = {"cam0": [(*c0.project(A[None])[0], 9.0), (*c0.project(B[None])[0], 5.0)],
+             "cam1": [(*c1.project(A[None])[0], 9.0), (*c1.project(B[None])[0], 5.0)]}
+    probs = {"cam0": np.array([0.9, 0.5]), "cam1": np.array([0.9, 0.5])}
+    pairs = pick_suggestion(cands, probs, synth_cams)["pairs"]
+    assert [round(p["value"], 2) for p in pairs] == [0.81, 0.25]
+    assert set(pairs[0]) >= {"cam0", "cam1", "X", "value", "factor"}

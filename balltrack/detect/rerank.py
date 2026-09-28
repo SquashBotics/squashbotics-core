@@ -17,6 +17,8 @@ K_ALL = 60          # candidates considered per camera when a scorer is availabl
 SHORTLIST = 15      # most ball-like per camera that are tried as stereo pairs
 MIN_PAIR = 0.25     # p0 * p1 below this -> no stereo suggestion
 RADIUS = 3.0        # px: a candidate this close to a label is "the ball"
+KEEP_PAIRS = 5      # stereo pairs kept per frame for the tracker
+PAIR_MIN = 0.01     # ...if their value is at least this
 
 
 def _gray(img):
@@ -46,7 +48,7 @@ def pick_suggestion(cands, probs, cams, min_pair=MIN_PAIR, keep=3, shortlist=SHO
     short = {c: ranked[c][:shortlist] for c in CAMS}
     m = match_candidates([t[0] for t in short["cam0"]], [t[0] for t in short["cam1"]],
                          cams["cam0"], cams["cam1"])
-    best = None
+    best, out_pairs = None, []
     if m:
         def factor(x):
             if adjust is None:
@@ -56,6 +58,10 @@ def pick_suggestion(cands, probs, cams, min_pair=MIN_PAIR, keep=3, shortlist=SHO
         for x in m:
             x["factor"] = factor(x)
         pp = lambda x: float(short["cam0"][x["i"]][1] * short["cam1"][x["j"]][1]) * x["factor"]
+        out_pairs = [{"cam0": [float(v) for v in short["cam0"][x["i"]][0][:2]],
+                      "cam1": [float(v) for v in short["cam1"][x["j"]][0][:2]],
+                      "X": x["X"], "value": pp(x), "factor": x["factor"]}
+                     for x in sorted(m, key=pp, reverse=True) if pp(x) >= PAIR_MIN][:KEEP_PAIRS]
         b = max(m, key=pp)
         if pp(b) >= min_pair:
             best = {"cam0": [float(v) for v in short["cam0"][b["i"]][0][:2]],
@@ -63,6 +69,7 @@ def pick_suggestion(cands, probs, cams, min_pair=MIN_PAIR, keep=3, shortlist=SHO
                     "X": b["X"], "err": b["err"], "p": pp(b), "factor": b["factor"]}
     out = {c: [[float(t[0][0]), float(t[0][1]), float(t[1])] for t in ranked[c][:keep]] for c in CAMS}
     out["stereo"] = best
+    out["pairs"] = out_pairs
     return out
 
 

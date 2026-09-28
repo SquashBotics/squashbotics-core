@@ -30,19 +30,22 @@ def detect_range(take, first=None, use_players=True, scorer=None, detector=None,
         k1 = min(k1, k0 + first)
     scorer = scorer or _load_scorer(take)
     out = out or take.out_dir / ("detections.json" if use_players else "detections_noplayers.json")
-    res, start = {}, k0
+    res, cand_pairs, start = {}, {}, k0
     if out.is_file():
         d = json.loads(out.read_text())
         if d["k0"] == k0:
             res = {int(k): v for k, v in d["stereo"].items()}
+            cand_pairs = {int(k): v for k, v in d.get("pairs", {}).items()}
             start = d["k1"]
     for a in range(start, k1, step):
         pairs = list(range(a, min(a + step, k1)))
         pl = {c: players_for(take, c, pairs, detector) for c in CAMS} if use_players else None
         for k, v in suggest(take, pairs, scorer, workers, players=pl).items():
             res[k] = v["stereo"]
+            cand_pairs[k] = v.get("pairs", [])
         out.write_text(json.dumps({"k0": k0, "k1": pairs[-1] + 1,
-                                   "stereo": {str(k): v for k, v in sorted(res.items())}}))
+                                   "stereo": {str(k): v for k, v in sorted(res.items())},
+                                   "pairs": {str(k): v for k, v in sorted(cand_pairs.items())}}))
         progress(f"{pairs[-1] + 1 - k0}/{k1 - k0} pairs")
     return {k: v for k, v in res.items() if k < k1}
 

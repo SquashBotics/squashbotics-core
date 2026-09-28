@@ -34,6 +34,7 @@ def test_detect_range_resumes(stereo_take):
     assert sorted(r2) == list(range(20))
     assert len(calls) - n == 2 * 10               # only the 10 new pairs x 2 cameras were scored
     assert sum(v is not None for v in r2.values()) >= 10
+    assert set(json.loads(out.read_text())["pairs"]) == {str(k) for k in range(20)}
 
 
 def test_evaluate_players_needs_labelled_clips(stereo_take):
