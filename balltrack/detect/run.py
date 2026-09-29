@@ -22,14 +22,16 @@ def _load_scorer(take):
 
 
 def detect_range(take, first=None, use_players=True, scorer=None, detector=None, workers=8,
-                 step=1000, out=None, progress=print):
+                 step=1000, out=None, progress=print, net=None):
     """Stereo guess for every pair of the take/segment (or its first `first` pairs).
     Saves after every batch and resumes from an earlier partial run of the same range."""
     k0, k1 = take.pair_range()
     if first:
         k1 = min(k1, k0 + first)
-    scorer = scorer or _load_scorer(take)
-    out = out or take.out_dir / ("detections.json" if use_players else "detections_noplayers.json")
+    if net is None:
+        scorer = scorer or _load_scorer(take)
+    out = out or take.out_dir / ("detections_net.json" if net is not None else
+                                 "detections.json" if use_players else "detections_noplayers.json")
     res, cand_pairs, start = {}, {}, k0
     if out.is_file():
         d = json.loads(out.read_text())
@@ -40,7 +42,7 @@ def detect_range(take, first=None, use_players=True, scorer=None, detector=None,
     for a in range(start, k1, step):
         pairs = list(range(a, min(a + step, k1)))
         pl = {c: players_for(take, c, pairs, detector) for c in CAMS} if use_players else None
-        for k, v in suggest(take, pairs, scorer, workers, players=pl).items():
+        for k, v in suggest(take, pairs, scorer, workers, players=pl, net=net).items():
             res[k] = v["stereo"]
             cand_pairs[k] = v.get("pairs", [])
         out.write_text(json.dumps({"k0": k0, "k1": pairs[-1] + 1,

@@ -1,5 +1,6 @@
 """Pick clips for labelling and pre-label them: motion candidates + stereo consistency."""
 import json
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import cv2
@@ -9,7 +10,7 @@ from ..bodies import ball_factor, build_scene
 from ..stereo import match_candidates
 from ..take import CAMS
 from .motion import motion_candidates, neighbours, valid_mask
-from .rerank import CAND_KW, patch_stack, pick_suggestion
+from .rerank import CAND_KW, KEEP_PAIRS, patch_stack, pick_suggestion
 
 CLIP_LEN = 16
 VAL_FRAC = 0.15
@@ -35,10 +36,11 @@ def sample_clips(k0, k1, n_frames, clip_len=CLIP_LEN, val_frac=VAL_FRAC, seed=0)
     return clips
 
 
-def suggest(take, pairs, scorer=None, workers=8, players=None):
+def suggest(take, pairs, scorer=None, workers=8, players=None, net=None):
     """Candidates and a stereo guess for each pair. With a `scorer` (patches -> P(ball)),
     candidates are ranked by it and the guess is the most ball-like consistent pair; with
-    `players` ({cam: {pair: FramePlayers}}) too, pairs on players are down-weighted."""
+    `players` ({cam: {pair: FramePlayers}}) too, pairs on players are down-weighted. With `net` (the trained heatmap network,
+    net/infer.NetDetector), its peaks and scores replace motion candidates and the scorer."""
     cams = take.cameras()
     stores = {c: take.frames(c) for c in CAMS}
     n = len(stores["cam0"])
@@ -51,6 +53,8 @@ def suggest(take, pairs, scorer=None, workers=8, players=None):
             raise FileNotFoundError(f"missing {take.median_path(c)}: run calib-frames first")
         backgrounds[c] = (bg, valid_mask(bg))
 
+    net_lock = threading.Lock()
+
     def one(k):
         p, q = neighbours(k, n)
         cands, probs = {}, {}
@@ -58,12 +62,16 @@ def suggest(take, pairs, scorer=None, workers=8, players=None):
             fs = stores[c]
             bg, mask = backgrounds[c]
             fr = (fs.frame(p), fs.frame(k), fs.frame(q))
-            if scorer is None:
+            if net is not None:
+                with net_lock:                     # one GPU model: don't call it from threads at once
+                    cands[c] = net.detect(*fr, bg, mask, k=KEEP_PAIRS)
+                probs[c] = np.array([x[2] for x in cands[c]], np.float32)
+            elif scorer is None:
                 cands[c] = motion_candidates(*fr, bg, mask)
             else:
                 cands[c] = motion_candidates(*fr, bg, mask, **CAND_KW)
                 probs[c] = scorer(patch_stack(*fr, bg, cands[c]))
-        if scorer is not None:
+        if scorer is not None or net is not None:
             adjust = None
             if players is not None:
                 scene = build_scene(players["cam0"][k], players["cam1"][k], cams["cam0"], cams["cam1"])

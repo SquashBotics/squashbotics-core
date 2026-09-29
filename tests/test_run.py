@@ -64,3 +64,22 @@ def test_cli_track_needs_pairs(stereo_take, capsys):
     (t.out_dir / "detections.json").write_text(json.dumps({"k0": 0, "k1": 2, "stereo": {"0": None, "1": None}}))
     assert main(["track", str(take_dir)]) == 1
     assert "re-run detect" in capsys.readouterr().err
+
+
+def test_suggest_with_net(stereo_take):
+    """With a network in place of motion candidates, pairing + output still work."""
+    take_dir, truth = stereo_take
+    from balltrack.detect.bootstrap import suggest
+
+    def net_for(k):                     # stands in for the trained network: called cam0 then cam1
+        cams = iter(["cam0", "cam1"])
+        class Net:
+            def detect(self, *args, **kw):
+                u, v = truth[next(cams)][k]
+                return [(float(u), float(v), 0.95), (5.0, 5.0, 0.2)]
+        return Net()
+
+    t = Take(take_dir)
+    for k in (10, 20, 30):
+        s = suggest(t, [k], net=net_for(k), workers=1)[k]["stereo"]
+        assert s and all(np.hypot(*(np.array(s[c]) - truth[c][k])) < 1e-6 for c in ("cam0", "cam1"))

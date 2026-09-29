@@ -35,6 +35,10 @@ def main(argv=None):
     s.add_argument("take")
     s.add_argument("--first", type=int)
     s.add_argument("--no-players", action="store_true")
+    s.add_argument("--net", action="store_true", help="use the trained network (models/detector.pt)")
+    s = sub.add_parser("train-detector", help="train the ball heatmap network on your labels")
+    s.add_argument("take")
+    s.add_argument("--epochs", type=int, default=40)
     s = sub.add_parser("evaluate-players", help="held-out accuracy with vs without the player factor")
     s.add_argument("take")
     s = sub.add_parser("render", help="video of the ball guesses with a 3D court and players")
@@ -42,8 +46,9 @@ def main(argv=None):
     s.add_argument("--first", type=int)
     s.add_argument("--input", default="detections",
                    help="detections | detections_noplayers | tracked (reads NAME.json, writes NAME.mp4)")
-    s = sub.add_parser("track", help="causal tracker over detections.json -> tracked.json")
+    s = sub.add_parser("track", help="causal tracker over detections -> tracked")
     s.add_argument("take")
+    s.add_argument("--input", default="detections", help="detections | detections_net (reads NAME.json)")
     for s in sub.choices.values():
         s.add_argument("--segment", help="named time range from track/segments.json")
     a = p.parse_args(argv)
@@ -110,9 +115,23 @@ def main(argv=None):
                 print(f"{cam}: {len(got)} frames, {n / max(len(got), 1):.2f} people/frame")
         elif a.cmd == "detect":
             from .detect.run import detect_range, teleports
-            res = detect_range(take, a.first, use_players=not a.no_players)
+            net = None
+            if a.net:
+                from .net.infer import NetDetector
+                path = take.out_dir / "models" / "detector.pt"
+                if not path.is_file():
+                    raise FileNotFoundError(f"missing {path}: run train-detector first")
+                net = NetDetector(path)
+            res = detect_range(take, a.first, use_players=not a.no_players, net=net)
             print(f"{sum(v is not None for v in res.values())}/{len(res)} pairs with a guess; "
                   f"{teleports(res)} teleports (> 0.8 m between consecutive frames)")
+        elif a.cmd == "train-detector":
+            from .net.train import train_detector
+            rep = train_detector(take, a.epochs)
+            b = rep["best"]
+            print(f"best epoch {b['epoch']} on {rep['holdout']}: top peak on the ball within 3 px "
+                  f"{b['hit3']}/{b['ball']}, within 5 px {b['hit5']}/{b['ball']}; false on no-ball images "
+                  f"{b['false']}/{b['noball']} -> {take.out_dir / 'models' / 'detector.pt'}")
         elif a.cmd == "evaluate-players":
             from .detect.run import evaluate_players
             tot = evaluate_players(take)
@@ -136,7 +155,7 @@ def main(argv=None):
             from .detect.run import image_jumps
             from .label.store import LabelStore
             from .track.online import track_range
-            det = take.out_dir / "detections.json"
+            det = take.out_dir / f"{a.input}.json"
             if not det.is_file():
                 raise FileNotFoundError(f"missing {det}: run detect first")
             d = json.loads(det.read_text())
@@ -145,7 +164,8 @@ def main(argv=None):
             k0, k1 = d["k0"], d["k1"]
             raw = {int(k): v for k, v in d["stereo"].items()}
             tracked = track_range({int(k): v for k, v in d["pairs"].items()}, k0, k1)
-            (take.out_dir / "tracked.json").write_text(json.dumps(
+            name = "tracked" if a.input == "detections" else a.input.replace("detections", "tracked")
+            (take.out_dir / f"{name}.json").write_text(json.dumps(
                 {"k0": k0, "k1": k1, "stereo": {str(k): v for k, v in tracked.items()}}))
             store = LabelStore(take.labels_dir)
             labelled = [k for k in range(k0, k1) if store.get("cam0", k) and store.get("cam1", k)]
@@ -154,7 +174,7 @@ def main(argv=None):
                 print(f"{name:8s} guesses {sum(v is not None for v in s_.values()):5d}  "
                       f"jumps >80 px {image_jumps(s_):4d}  labelled frames: on the ball "
                       f"{acc['hit']}/{acc['visible']}, no guess when no ball {acc['quiet']}/{acc['invisible']}")
-            print(f"wrote {take.out_dir / 'tracked.json'}")
+            print(f"wrote {take.out_dir / (name + '.json')}")
         elif a.cmd == "label":
             from .label.server import serve
             serve(take, a.port)
