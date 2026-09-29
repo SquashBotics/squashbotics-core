@@ -64,6 +64,7 @@ def main(argv=None):
     s = sub.add_parser("predict", help="run the live prediction engine over a take and score it")
     s.add_argument("take")
     s.add_argument("--input", default="tracked_net", help="tracked_net | tracked (reads NAME.json)")
+    s.add_argument("--rescore", action="store_true", help="score the saved predictions again (no rerun)")
     s = sub.add_parser("fit", help="physics fit: flights and impacts from the tracked ball -> fitted")
     s.add_argument("take")
     s.add_argument("--input", default="tracked_net", help="tracked_net | tracked (reads NAME.json)")
@@ -233,13 +234,20 @@ def main(argv=None):
             if params["source"] == "defaults":
                 print("no physics_params.json: using textbook defaults (run physics-params after fit)")
             tracked = json.loads(src.read_text())
+            out = take.out_dir / f"{a.input.replace('tracked', 'predictions')}.json"
+            fitted = take.out_dir / f"{a.input.replace('tracked', 'fitted')}.json"
+            if a.rescore:
+                from .predict.engine import Prediction
+                if not out.is_file() or not fitted.is_file():
+                    raise FileNotFoundError(f"--rescore needs {out.name} and {fitted.name}")
+                preds = {d["k"]: Prediction.from_json(d) for d in json.loads(out.read_text())}
+                print(table(score(preds, json.loads(fitted.read_text()), take.pair_times())))
+                return 0
             preds = run(tracked, take.pair_times() if any(tracked["stereo"].values()) else None,
                         take.cameras(), params, progress=print) if any(tracked["stereo"].values()) else {}
-            out = take.out_dir / f"{a.input.replace('tracked', 'predictions')}.json"
             out.write_text(json.dumps([p.to_json() for _, p in sorted(preds.items())]))
             walls = len({round(p.wall["t"], 2) for p in preds.values()})
             print(f"{len(preds)} predictions from {walls} front-wall hits")
-            fitted = take.out_dir / f"{a.input.replace('tracked', 'fitted')}.json"
             if fitted.is_file() and preds:
                 print(table(score(preds, json.loads(fitted.read_text()), take.pair_times())))
             elif preds:

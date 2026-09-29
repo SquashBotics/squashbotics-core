@@ -109,3 +109,12 @@ def test_keeps_refining_through_the_side_wall_and_lands_close(run, rally):
     assert abs(right["t"] * FPS - 69.1) < 1.5       # the side-wall hit was fitted, not guessed
     assert np.linalg.norm(np.array(p.landing["X"][:2]) - X_floor[:2]) < 0.15
     assert abs(p.landing["t"] - t_floor) < 0.015
+
+
+def test_prediction_json_round_trip(run):
+    from balltrack.predict.engine import Prediction
+    p = next(p for p in run.values() if p is not None and p.n_post > 20)
+    q = Prediction.from_json(p.to_json())
+    for t in np.linspace(p.path["t"][0], p.path["t"][0] + 0.8, 9):
+        assert np.allclose(q.at(t), p.at(t), atol=5e-3, equal_nan=True)
+    assert q.landing == p.landing and q.wall == p.wall and q.n_post == p.n_post

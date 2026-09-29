@@ -38,3 +38,14 @@ def test_score_table_rows_and_accuracy(setup):
 
 def test_nothing_to_score_gives_an_empty_table():
     assert score({}, {"frames": {}, "impacts": []}, {"mid": np.zeros(1)}) == []
+
+
+def test_truth_landing_must_come_from_the_same_fitted_rally():
+    from balltrack.predict.engine import Prediction
+    p = Prediction(10, 1.0, 30, {"t": 0.9, "X": [3, 9.73, 2]}, {"t": np.array([0.9, 3.0]), "X": np.zeros((2, 3))},
+                   [], {"X": [3.0, 6.0, 0.02], "t": 1.5, "sd_m": 0.1, "sd_t": 0.01})
+    imp = lambda t, s, a, b, x=3.0: {"t": t, "X": [x, 6.0, 0.02], "surface": s, "flight_before": a, "flight_after": b}
+    linked = {"frames": {}, "impacts": [imp(0.9, "front", 4, 5), imp(1.5, "floor", 5, 6)]}
+    broken = {"frames": {}, "impacts": [imp(0.9, "front", 4, 5), imp(3.5, "floor", 9, 10, x=0.5)]}  # a later rally
+    assert score({10: p}, linked, {"mid": np.zeros(1)})[0]["landing_cm"] == 0.0
+    assert score({10: p}, broken, {"mid": np.zeros(1)})[0]["landing_cm"] is None

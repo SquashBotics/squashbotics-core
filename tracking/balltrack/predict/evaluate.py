@@ -35,14 +35,23 @@ def run(tracked, times, cams, params, progress=None):
 
 
 def _truth(fitted, times, p):
-    """(first floor bounce after the matched wall hit or None, truth position 200 ms ahead or None)."""
+    """(first floor bounce after the matched wall hit, in the same fitted rally, or None; truth
+    position 200 ms ahead or None; whether the wall hit matched)."""
     fronts = [i for i in fitted["impacts"] if i["surface"] == "front" and abs(i["t"] - p.wall["t"]) < MATCH_S]
     if not fronts:
         return None, None, False
     front = fronts[0]
-    later = sorted((i for i in fitted["impacts"] if i["t"] > front["t"]), key=lambda i: i["t"])
-    racket = next((i["t"] for i in later if i["surface"] == "racket"), np.inf)
-    floor = next((i for i in later if i["surface"] == "floor" and i["t"] < racket), None)
+    # follow the same fitted rally: impacts linked flight to flight, up to a racket hit
+    by_before = {i["flight_before"]: i for i in fitted["impacts"]}
+    floor, racket, cur = None, np.inf, by_before.get(front["flight_after"])
+    while cur is not None:
+        if cur["surface"] == "racket":
+            racket = cur["t"]
+            break
+        if cur["surface"] == "floor":
+            floor = cur
+            break
+        cur = by_before.get(cur["flight_after"])
     t = p.t_made + AHEAD_S
     ahead = None
     if t < racket:

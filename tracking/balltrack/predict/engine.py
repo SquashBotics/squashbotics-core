@@ -107,6 +107,13 @@ class Prediction:
                 "wall": self.wall, "landing": self.landing, "events": self.events,
                 "path": self._path_json()}
 
+    @classmethod
+    def from_json(cls, d):
+        X = np.array([[np.nan if v is None else v for v in row] for row in d["path"]["X"]], float).reshape(-1, 3)
+        ts = d["path"]["t0"] + d["path"]["dt"] * np.arange(len(X))
+        return cls(d["k"], d["t_made"], d["n_post"], d["wall"], {"t": ts, "X": X}, d["events"], d["landing"],
+                   d.get("held", False))
+
     def _path_json(self, dt=0.01):
         """The path resampled every dt (10 ms keeps predictions_*.json small), NaN as null."""
         ts = self.path["t"]
