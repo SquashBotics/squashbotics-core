@@ -46,7 +46,9 @@ function fit() {
 }
 async function init() {
   sess = await (await fetch('/api/session')).json();
-  for (const cl of sess.clips)
+  // held-out "val" clips first: they are the honest test set for trained models
+  const ordered = [...sess.clips.filter(c => c.split === 'val'), ...sess.clips.filter(c => c.split !== 'val')];
+  for (const cl of ordered)
     for (const cam of ['cam0', 'cam1'])
       for (const p of cl.pairs) items.push({ cam, pair: p, clip: cl });
   fit();
