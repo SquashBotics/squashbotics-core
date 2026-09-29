@@ -44,6 +44,7 @@ DEVIATE_PX = 30.0     # observed vs predicted, px, in either camera (a different
 DEVIATE_HELD_PX = 60.0  # the same once the prediction is held past a predicted bounce
 CHECK_FROM = 3        # frames after the wall before disagreement can end a prediction
 MIN_POST = 2          # frames after the fitted wall moment before a prediction is published
+MAX_WAIT = 15         # frames after a detection without any usable prediction: give up
 N_DRAWS = 64
 HORIZON = 2.0         # s of path from the wall
 PRIOR_N = (0.15, 0.5)   # prior spread of the rebound into the wall: 15% of the speed in + 0.5 m/s
@@ -151,6 +152,8 @@ class Predictor:
                 self._reset()
             elif self.pred is not None and frame.t > self.pred.path["t"][np.isfinite(self.pred.path["X"][:, 0])][-1]:
                 self._reset()                                   # its path is over
+            elif self.pred is None and len(self.post) >= MAX_WAIT:
+                self._reset()                                   # detected, but nothing usable came of it
             else:
                 self.post.append(frame)
                 return self._predict(frame)

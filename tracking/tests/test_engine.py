@@ -118,3 +118,16 @@ def test_prediction_json_round_trip(run):
     for t in np.linspace(p.path["t"][0], p.path["t"][0] + 0.8, 9):
         assert np.allclose(q.at(t), p.at(t), atol=5e-3, equal_nan=True)
     assert q.landing == p.landing and q.wall == p.wall and q.n_post == p.n_post
+
+
+def test_a_detection_that_never_yields_a_prediction_times_out(rally, monkeypatch):
+    import balltrack.predict.engine as E
+    from balltrack.physics.lsq import Result
+    cams, r = rally
+    monkeypatch.setattr(E, "solve", lambda fun, x0, **kw: Result(x0, np.inf, np.eye(len(x0)), False, 0, np.zeros(1)))
+    pr = Predictor(cams, PARAMS)
+    for k, f in _frames(r):
+        assert pr.update(k, f) is None
+        if k == 46 + 2 + E.MAX_WAIT + 3:
+            assert not pr.active                   # gave up, watching for the next hit again
+            break
