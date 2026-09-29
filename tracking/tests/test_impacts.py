@@ -46,3 +46,10 @@ def test_planes_sit_one_ball_radius_off_the_surface():
     assert PLANES["floor"] == (2, 0.02) and PLANES["front"] == (1, 9.75 - 0.02)
     assert PLANES["left"] == (0, 0.02) and PLANES["right"] == (0, 6.40 - 0.02) and PLANES["back"] == (1, 0.02)
     assert "racket" not in PLANES
+
+
+def test_a_surface_cannot_add_speed_so_that_is_a_racket():
+    # near the left wall and the sideways velocity reverses, but it leaves 3x faster: a racket
+    assert classify([0.8, 5.0, 0.9], np.array([-3.0, 2.0, 0.0]), np.array([9.0, 25.0, 3.0])) == "racket"
+    # the floor can't add upward speed either
+    assert classify([3.0, 5.0, 0.05], np.array([1.0, 2.0, -2.0]), np.array([1.0, 2.0, 8.0])) == "racket"

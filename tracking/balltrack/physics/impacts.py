@@ -4,7 +4,9 @@ A bounce off a surface reverses the velocity into it, so an impact is:
 - floor: low (z < FLOOR_Z) and falling before, rising after;
 - a wall: the velocity into that wall reverses (forward -> back for the front wall, and so on)
   within NEAR_M of it; in a corner, the wall with the bigger reversal wins;
-- racket: anything else (mid-air, e.g. a ball coming back that is sent forward again).
+- racket: anything else (mid-air, e.g. a ball coming back that is sent forward again), and any
+  "bounce" that leaves the surface faster than it arrived (more than MAX_GAIN x): walls and the
+  floor only take energy away, so that is a racket hit near a wall or the floor.
 Pass 1's positions are noisy in depth (up to ~0.4 m at the front wall), so the wall margins
 are wide and the reversal carries the decision; height is precise, so the floor's is tight. Restitution is the share of the speed into the surface
 that survives; grip is the share of the speed along it (squash balls grab the floor).
@@ -15,6 +17,7 @@ from ..court import LENGTH, WIDTH
 from .flight import BALL_R
 
 SURFACES = ("floor", "front", "left", "right", "back", "racket")
+MAX_GAIN = 1.1     # a surface bounce can't add speed into it (10% allowed for noise)
 FLOOR_Z, NEAR_M = 0.15, 1.5    # height is precise (cameras look ~horizontally); depth is not
 # surface -> (axis, value): the ball centre's plane at contact (one radius off the surface)
 PLANES = {"floor": (2, BALL_R), "front": (1, LENGTH - BALL_R), "left": (0, BALL_R),
@@ -26,11 +29,11 @@ _WALLS = {"front": (1, +1, lambda X: X[1] > LENGTH - NEAR_M), "back": (1, -1, la
 
 def classify(X, v_in, v_out):
     if X[2] < FLOOR_Z and v_in[2] < 0 < v_out[2]:
-        return "floor"
+        return "floor" if v_out[2] <= -MAX_GAIN * v_in[2] else "racket"
     best, flip = "racket", 0.0
     for wall, (axis, sign, near) in _WALLS.items():
         into, back = sign * v_in[axis], sign * v_out[axis]
-        if near(X) and into > 0 > back and into - back > flip:
+        if near(X) and into > 0 > back and -back <= MAX_GAIN * into and into - back > flip:
             best, flip = wall, into - back
     return best
 

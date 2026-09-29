@@ -85,3 +85,30 @@ def test_noise_falls_back_to_pass1(rally, cams):
     obs = Obs(obs.cam, obs.t, np.random.default_rng(3).uniform(0, 900, obs.uv.shape), obs.k)
     out, g, k, fallbacks = refine(chains(p1), obs, cams)
     assert fallbacks == len(out) and all(not c["ok"] for c in out)
+
+
+def _f(t0, t1, pairs):
+    return {"t0": t0, "t1": t1, "p0": [0.0, 0.0, 1.0], "v0": [0.0, 10.0, 0.0], "pairs": pairs, "outliers": []}
+
+
+def _i(t, before, surface="racket"):
+    return {"t": t, "surface": surface, "flight_before": before, "flight_after": before + 1}
+
+
+def test_a_collapsed_middle_flight_is_removed_and_its_neighbours_joined():
+    from balltrack.physics.refine import drop_short
+    chain = {"flights": [_f(0.0, 0.30, [0, 1]), _f(0.30, 0.32, [2]), _f(0.32, 0.8, [3, 4])],
+             "impacts": [_i(0.30, 0), _i(0.32, 1, "floor"), ]}
+    out = drop_short(chain)
+    assert len(out["flights"]) == 2 and len(out["impacts"]) == 1
+    assert out["impacts"][0]["t"] == pytest.approx(0.31)
+    assert out["impacts"][0]["flight_before"] == 0 and out["impacts"][0]["flight_after"] == 1
+    assert out["flights"][1]["pairs"] == [2, 3, 4]              # its frames go to the next flight
+
+
+def test_a_collapsed_end_flight_is_dropped_with_its_impact():
+    from balltrack.physics.refine import drop_short
+    chain = {"flights": [_f(0.0, 0.30, [0, 1]), _f(0.30, 0.31, [2])], "impacts": [_i(0.30, 0)]}
+    out = drop_short(chain)
+    assert len(out["flights"]) == 1 and out["impacts"] == []
+    assert drop_short({"flights": [_f(0.0, 0.3, [0])], "impacts": []}) is None    # nothing to drop

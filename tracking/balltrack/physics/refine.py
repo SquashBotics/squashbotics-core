@@ -8,8 +8,10 @@ flights meet by construction. Residuals:
 - a wall or floor impact must lie on its plane (the ball centre one radius off the surface),
   held within PLANE_SIGMA as an exact quadratic penalty. This anchors depth at every bounce;
 - with g and k free, a weak prior keeps k near the textbook value.
-Surfaces are re-labelled from the refined velocities, refitting once if any changed. A chain
-whose fit fails or ends worse than pass 1 in median pixel error keeps pass 1.
+Surfaces are re-labelled from the refined velocities, refitting once if any changed. If the fit
+squeezes a flight below MIN_FLIGHT_S (it is moving two impacts together: pass 1 split there
+spuriously), that flight is removed, its neighbours joined by one impact, and the chain refitted.
+A chain whose fit fails or ends worse than pass 1 in median pixel error keeps pass 1.
 
 g and k are shared by a whole segment: each chain with enough data is fitted with them free,
 the values are pooled by inverse variance, and every chain is refitted with them fixed.
@@ -28,6 +30,8 @@ PLANE_SIGMA = 0.0005       # m: tight; a few hundred pixel residuals pull on it
 K_PRIOR = (K_DRAG, 0.008)  # 1/m
 SLACK = 0.03               # s: observations this far outside a flight may still belong to it
 MIN_OBS_GK = 60            # observations for a chain to help estimate g and k
+MIN_FLIGHT_S = 0.035       # s: half pass 1's shortest flight
+MAX_EDITS = 3
 
 
 @dataclass
@@ -56,6 +60,33 @@ def chains(p1):
             out.append(cur)
             cur = None
     return out
+
+
+def _renumber(impacts, base):
+    return [dict(imp, flight_before=base + j, flight_after=base + j + 1) for j, imp in enumerate(impacts)]
+
+
+def drop_short(chain):
+    """The chain without its shortest flight under MIN_FLIGHT_S (None if there is none). A middle
+    flight's two impacts become one, halfway; its frames go to the next flight."""
+    fl, im = chain["flights"], chain["impacts"]
+    short = [j for j, f in enumerate(fl) if f["t1"] - f["t0"] < MIN_FLIGHT_S]
+    if not short or len(fl) < 2:
+        return None
+    j = min(short, key=lambda j: fl[j]["t1"] - fl[j]["t0"])
+    base = im[0]["flight_before"] if im else 0
+    fl = [dict(f) for f in fl]
+    if j == 0:
+        fl, im = fl[1:], im[1:]
+    elif j == len(fl) - 1:
+        fl, im = fl[:-1], im[:-1]
+    else:
+        nxt = dict(fl[j + 1], pairs=sorted(fl[j]["pairs"] + fl[j + 1]["pairs"]),
+                   outliers=sorted(fl[j]["outliers"] + fl[j + 1]["outliers"]))
+        joined = dict(im[j], t=(im[j - 1]["t"] + im[j]["t"]) / 2)
+        fl = fl[:j] + [nxt] + fl[j + 2:]
+        im = im[:j - 1] + [joined] + im[j + 1:]
+    return {"flights": fl, "impacts": _renumber(im, base)}
 
 
 class _Chain:
@@ -187,21 +218,30 @@ def refine_chain(chain, obs, cams, g=G, kd=K_DRAG, free_gk=False):
 
 
 def _refine_chain(chain, obs, cams, g, kd, free_gk):
-    surfaces = [imp["surface"] for imp in chain["impacts"]]
-    model = _Chain(chain, obs, cams, g, kd, free_gk, surfaces)
+    model = _Chain(chain, obs, cams, g, kd, free_gk, [imp["surface"] for imp in chain["impacts"]])
     px1 = _pass1_px(chain, model, g, kd) if len(model.obs.t) else np.inf
     fallback = dict(chain, g=g, k=kd, cov_gk=None, px_median=px1, px_median_pass1=px1, ok=False)
     if len(model.obs.t) < 3 * len(model.x0):
         return fallback
-    for _ in range(2):
+    cur, edits = chain, 0
+    for _ in range(MAX_EDITS + 2):
         res = solve(model.residuals, model.x0, f_scale=PX, n_exact=model.n_exact)
         if not res.ok:
             return fallback
-        out = _result(chain, model, res.x, res)
-        new = [imp["surface"] for imp in out["impacts"]]
-        if new == model.surfaces:
+        out = _result(cur, model, res.x, res)
+        shorter = drop_short(out) if edits < MAX_EDITS else None
+        if shorter is not None:
+            cur, edits = shorter, edits + 1
+        elif [imp["surface"] for imp in out["impacts"]] != model.surfaces:
+            cur = dict(cur, impacts=[dict(a, surface=b["surface"]) for a, b in zip(cur["impacts"], out["impacts"])])
+        else:
             break
-        model = _Chain(chain, obs, cams, g, kd, free_gk, new)
+        model = _Chain(cur, obs, cams, g, kd, free_gk, [imp["surface"] for imp in cur["impacts"]])
+        if len(model.obs.t) < 3 * len(model.x0):
+            return fallback
+    else:
+        return fallback                           # still changing after every round: unstable
+    px1 = _pass1_px(chain, model, g, kd)
     px2 = float(np.median(_px_errors(model, res.x)))
     if not np.isfinite(px2) or px2 > px1:
         return fallback
