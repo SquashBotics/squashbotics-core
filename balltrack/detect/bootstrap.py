@@ -9,7 +9,7 @@ from ..bodies import ball_factor, build_scene
 from ..stereo import match_candidates
 from ..take import CAMS
 from .motion import motion_candidates, neighbours, valid_mask
-from .rerank import CAND_KW, patch_stack, pick_suggestion, pinpoint
+from .rerank import CAND_KW, patch_stack, pick_suggestion
 
 CLIP_LEN = 16
 VAL_FRAC = 0.15
@@ -63,7 +63,6 @@ def suggest(take, pairs, scorer=None, workers=8, players=None):
             else:
                 cands[c] = motion_candidates(*fr, bg, mask, **CAND_KW)
                 probs[c] = scorer(patch_stack(*fr, bg, cands[c]))
-                cands[c], probs[c] = pinpoint(fr, bg, cands[c], probs[c], scorer)
         if scorer is not None:
             adjust = None
             if players is not None:

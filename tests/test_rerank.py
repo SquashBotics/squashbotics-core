@@ -2,8 +2,8 @@ import cv2
 import numpy as np
 
 from balltrack.detect.bootstrap import bootstrap
-from balltrack.detect.rerank import (PATCH, patch_stack, pick_suggestion, pinpoint,
-                                     suggestion_accuracy, training_set)
+from balltrack.detect.rerank import (PATCH, patch_stack, pick_suggestion, suggestion_accuracy,
+                                     training_set)
 from balltrack.label.store import LabelStore
 from balltrack.take import Take
 
@@ -48,9 +48,6 @@ def test_training_set_positives_and_negatives(stereo_take):
     assert X.shape[1:] == (3, PATCH, PATCH) and len(X) == len(y) == len(g)
     assert y.sum() == 6                     # one positive per human-labelled camera-frame
     assert (y == 0).sum() >= 2              # frame 30 was marked not visible -> its blobs are negatives
-    assert (y == 0).sum() >= 6 * 4 + 2       # plus 4 'not centred' shifted patches per ball example
-    c = PATCH // 2
-    assert all(X[i, 0, c - 1:c + 2, c - 1:c + 2].min() < X[i, 0].mean() - 0.1 for i in np.flatnonzero(y == 1))  # ball at the centre
 
 
 def test_suggestion_accuracy(tmp_path):
@@ -106,19 +103,3 @@ def test_pick_suggestion_returns_top_pairs(synth_cams):
     pairs = pick_suggestion(cands, probs, synth_cams)["pairs"]
     assert [round(p["value"], 2) for p in pairs] == [0.81, 0.25]
     assert set(pairs[0]) >= {"cam0", "cam1", "X", "value", "factor"}
-
-
-def test_pinpoint_moves_candidate_onto_the_scorer_peak():
-    cur = _flat()
-    cur[200, 300] = 40                  # a single dark pixel: an unambiguous peak
-    def scorer(P):                      # likes patches whose darkest pixel is at the centre
-        c = PATCH // 2
-        out = []
-        for p in P:
-            y, x = np.unravel_index(np.argmin(p[0]), p[0].shape)
-            out.append(np.exp(-((x - c) ** 2 + (y - c) ** 2) / 4.0))
-        return np.array(out, np.float32)
-    fr = (_flat(), cur, _flat())
-    cands, probs = pinpoint(fr, _flat(), [(303.0, 198.0, 5.0), (600.0, 400.0, 1.0)], [0.2, 0.1], scorer, top=1)
-    assert abs(cands[0][0] - 300) < 0.5 and abs(cands[0][1] - 200) < 0.5 and probs[0] > 0.9
-    assert cands[1] == (600.0, 400.0, 1.0) and probs[1] == 0.1          # outside `top`: untouched

@@ -32,7 +32,7 @@ def test_detect_range_resumes(stereo_take):
     r2 = detect_range(Take(take_dir), first=20, scorer=scorer, detector=NoPlayers(), step=5,
                       out=out, progress=lambda *a: None)
     assert sorted(r2) == list(range(20))
-    assert len(calls) - n == n                    # the 10 new pairs cost what the first 10 did: nothing redone
+    assert len(calls) - n == 2 * 10               # only the 10 new pairs x 2 cameras were scored
     assert sum(v is not None for v in r2.values()) >= 10
     assert set(json.loads(out.read_text())["pairs"]) == {str(k) for k in range(20)}
 
