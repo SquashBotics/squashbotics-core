@@ -101,3 +101,13 @@ def test_suggest_with_net_uses_its_own_threshold(stereo_take):
 
     s = suggest(Take(take_dir), [12], net=net_for(12), workers=1)[12]["stereo"]
     assert s is not None
+
+
+def test_cli_track_reports_the_file_it_wrote(stereo_take, capsys):
+    take_dir, _ = stereo_take
+    t = Take(take_dir)
+    (t.out_dir / "detections_net.json").write_text(json.dumps(
+        {"k0": 0, "k1": 3, "stereo": {"0": None, "1": None, "2": None}, "pairs": {"0": [], "1": [], "2": []}}))
+    assert main(["track", str(take_dir), "--input", "detections_net"]) == 0
+    assert (t.out_dir / "tracked_net.json").is_file()
+    assert capsys.readouterr().out.strip().endswith("tracked_net.json")

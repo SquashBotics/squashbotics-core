@@ -169,9 +169,9 @@ def main(argv=None):
                 {"k0": k0, "k1": k1, "stereo": {str(k): v for k, v in tracked.items()}}))
             store = LabelStore(take.labels_dir)
             labelled = [k for k in range(k0, k1) if store.get("cam0", k) and store.get("cam1", k)]
-            for name, s_ in (("raw", raw), ("tracked", tracked)):
+            for label, s_ in (("raw", raw), ("tracked", tracked)):
                 acc = suggestion_accuracy({str(k): {"stereo": v} for k, v in s_.items()}, store, labelled)
-                print(f"{name:8s} guesses {sum(v is not None for v in s_.values()):5d}  "
+                print(f"{label:8s} guesses {sum(v is not None for v in s_.values()):5d}  "
                       f"jumps >80 px {image_jumps(s_):4d}  labelled frames: on the ball "
                       f"{acc['hit']}/{acc['visible']}, no guess when no ball {acc['quiet']}/{acc['invisible']}")
             print(f"wrote {take.out_dir / (name + '.json')}")
