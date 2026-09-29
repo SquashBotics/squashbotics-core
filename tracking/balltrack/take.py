@@ -93,6 +93,22 @@ class Take:
         k1 = len(fs) if t1 >= fs.t(len(fs) - 1) else fs.index_at(t1)
         return fs.index_at(t0), k1
 
+    def pair_times(self):
+        """Capture times (s) per pair index: {"cam0", "cam1", "mid"}, from synced_frames.csv
+        (each camera's own timestamp; they differ by about +-2 ms). Without that file, all three
+        are the synced video's pts."""
+        import numpy as np
+        path = self.dir / "synced_frames.csv"
+        if path.is_file():
+            with path.open() as f:
+                cols = f.readline().strip().split(",")
+            d = np.loadtxt(path, delimiter=",", skiprows=1, dtype=np.float64, ndmin=2)
+            col = lambda name: d[:, cols.index(name)] / 1e9
+            return {"cam0": col("cam0_ns"), "cam1": col("cam1_ns"), "mid": col("mid_ns")}
+        fs = self.frames("cam0")
+        t = np.array([fs.t(k) for k in range(len(fs))])
+        return {"cam0": t, "cam1": t.copy(), "mid": t.copy()}
+
     def cameras(self):
         if not self.cameras_path.is_file():
             raise FileNotFoundError(f"missing {self.cameras_path}: run calib-solve first")

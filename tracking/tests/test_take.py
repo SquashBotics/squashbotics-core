@@ -46,3 +46,26 @@ def test_pair_range_for_segment_and_labels_dir(fake_take):
     assert t.labels_dir == fake_take / "track" / "S" / "labels" and t.labels_dir.is_dir()
     assert t.frames("cam0") is t.frames("cam0")
     assert (fake_take / "track" / "cache" / "cam0_index.npz").is_file()
+
+
+def test_pair_times_from_synced_frames_csv(fake_take):
+    import numpy as np
+    rows = ["pair,cam0_frame,cam1_frame,cam0_ns,cam1_ns,dt_ms,mid_ns",
+            "0,1,0,1000000000,1002000000,2.0,1001000000",
+            "1,2,1,1008772000,1006772000,-2.0,1007772000"]
+    (fake_take / "synced_frames.csv").write_text("\n".join(rows) + "\n")
+    t = Take(fake_take).pair_times()
+    assert np.allclose(t["cam0"], [1.0, 1.008772]) and np.allclose(t["cam1"], [1.002, 1.006772])
+    assert np.allclose(t["mid"], [1.001, 1.007772])
+
+
+def test_pair_times_fall_back_to_video_pts(fake_take):
+    import numpy as np
+    for cam in CAMS:
+        make_video(fake_take / f"{cam}_synced.mkv", seconds=0.5)
+    take = Take(fake_take)
+    t = take.pair_times()
+    fs = take.frames("cam0")
+    expect = np.array([fs.t(k) for k in range(len(fs))])
+    for c in ("cam0", "cam1", "mid"):
+        assert np.allclose(t[c], expect)

@@ -162,3 +162,15 @@ def test_detect_range_records_the_detector(stereo_take):
     detect_range(Take(take_dir), first=3, scorer=lambda P: np.full(len(P), 0.9, np.float32),
                  detector=NoPlayers(), out=out, progress=lambda *a: None)
     assert json.loads(out.read_text())["detector"] == "rules"
+
+
+def test_detect_range_saves_each_cameras_top_peaks(stereo_take):
+    take_dir, _ = stereo_take
+    out = Take(take_dir).out_dir / "det.json"
+    detect_range(Take(take_dir), first=4, scorer=lambda P: np.full(len(P), 0.9, np.float32),
+                 detector=NoPlayers(), out=out, progress=lambda *a: None)
+    cams = json.loads(out.read_text())["cams"]
+    assert set(cams) == {str(k) for k in range(4)}
+    for v in cams.values():
+        assert set(v) == {"cam0", "cam1"} and all(len(v[c]) <= 3 for c in v)
+        assert all(len(p) == 3 for c in v for p in v[c])        # u, v, score

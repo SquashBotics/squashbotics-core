@@ -32,12 +32,13 @@ def detect_range(take, first=None, use_players=True, scorer=None, detector=None,
         scorer = scorer or _load_scorer(take)
     out = out or take.out_dir / ("detections_net.json" if net is not None else
                                  "detections.json" if use_players else "detections_noplayers.json")
-    res, cand_pairs, start = {}, {}, k0
+    res, cand_pairs, peaks, start = {}, {}, {}, k0
     if out.is_file():
         d = json.loads(out.read_text())
         if d["k0"] == k0:
             res = {int(k): v for k, v in d["stereo"].items()}
             cand_pairs = {int(k): v for k, v in d.get("pairs", {}).items()}
+            peaks = {int(k): v for k, v in d.get("cams", {}).items()}
             start = d["k1"]
     for a in range(start, k1, step):
         pairs = list(range(a, min(a + step, k1)))
@@ -45,9 +46,11 @@ def detect_range(take, first=None, use_players=True, scorer=None, detector=None,
         for k, v in suggest(take, pairs, scorer, workers, players=pl, net=net).items():
             res[k] = v["stereo"]
             cand_pairs[k] = v.get("pairs", [])
+            peaks[k] = {c: v[c] for c in CAMS}          # each camera's top peaks [u, v, score]
         out.write_text(json.dumps({"k0": k0, "k1": pairs[-1] + 1, "detector": "net" if net is not None else "rules",
                                    "stereo": {str(k): v for k, v in sorted(res.items())},
-                                   "pairs": {str(k): v for k, v in sorted(cand_pairs.items())}}))
+                                   "pairs": {str(k): v for k, v in sorted(cand_pairs.items())},
+                                   "cams": {str(k): v for k, v in sorted(peaks.items())}}))
         progress(f"{pairs[-1] + 1 - k0}/{k1 - k0} pairs")
     return {k: v for k, v in res.items() if k < k1}
 
