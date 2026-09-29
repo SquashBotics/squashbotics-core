@@ -1,0 +1,74 @@
+"""Squash ball flight between impacts: gravity plus quadratic air drag, a = g - k|v|v.
+
+k = rho * C_d * A / (2 m) ~ 0.016 per metre for a standard 24 g, 40 mm ball. The ODE is
+integrated with RK4 on a fine grid (forwards and, for times before the start, backwards) and
+positions are read off at arbitrary times by cubic Hermite interpolation, which uses the
+velocities too. Everything is batched over leading dimensions of p0 / v0, so a fit can
+evaluate many parameter sets (a Jacobian) in one call.
+"""
+import numpy as np
+
+G = 9.81            # m/s^2
+K_DRAG = 0.016      # 1/m
+BALL_R = 0.02       # m
+DT = 0.002          # s: RK4 step (error ~1e-9 m over a second at squash speeds)
+
+
+def _accel(v, g, k):
+    a = -k * np.linalg.norm(v, axis=-1, keepdims=True) * v
+    a[..., 2] -= g
+    return a
+
+
+def _integrate(p0, v0, T, g, k, dt):
+    """States at n+1 evenly spaced times from 0 to T (T may be negative)."""
+    n = max(1, int(np.ceil(abs(T) / dt)))
+    h = T / n
+    P, V = [p0], [v0]
+    p, v = p0, v0
+    for _ in range(n):
+        a1 = _accel(v, g, k)
+        v2 = v + 0.5 * h * a1
+        a2 = _accel(v2, g, k)
+        v3 = v + 0.5 * h * a2
+        a3 = _accel(v3, g, k)
+        v4 = v + h * a3
+        a4 = _accel(v4, g, k)
+        p = p + h / 6 * (v + 2 * v2 + 2 * v3 + v4)
+        v = v + h / 6 * (a1 + 2 * a2 + 2 * a3 + a4)
+        P.append(p)
+        V.append(v)
+    return np.linspace(0.0, T, n + 1), np.stack(P), np.stack(V)
+
+
+def _hermite(grid, P, V, g, k, ts):
+    """Positions/velocities at ts from grid states (grid ascending)."""
+    i = np.clip(np.searchsorted(grid, ts, side="right") - 1, 0, len(grid) - 2)
+    h = grid[i + 1] - grid[i]
+    s = (ts - grid[i]) / h
+    p0, p1, v0, v1 = P[i], P[i + 1], V[i], V[i + 1]
+    a0, a1 = _accel(v0, g, k), _accel(v1, g, k)
+    shape = (-1,) + (1,) * (P.ndim - 1)
+    s, h = s.reshape(shape), h.reshape(shape)
+    h00, h10, h01, h11 = 2 * s**3 - 3 * s**2 + 1, s**3 - 2 * s**2 + s, -2 * s**3 + 3 * s**2, s**3 - s**2
+    pos = h00 * p0 + h10 * h * v0 + h01 * p1 + h11 * h * v1
+    # velocity: Hermite on v with the accelerations as slopes (more accurate than d/dt of pos)
+    vel = h00 * v0 + h10 * h * a0 + h01 * v1 + h11 * h * a1
+    return pos, vel
+
+
+def simulate(p0, v0, ts, g=G, k=K_DRAG, dt=DT):
+    """Positions and velocities (..., N, 3) at times ts (N,) seconds after the state (p0, v0).
+    Times before the start (negative) are integrated backwards."""
+    p0, v0 = np.asarray(p0, float), np.asarray(v0, float)
+    ts = np.asarray(ts, float)
+    lo, hi = min(0.0, float(ts.min(initial=0.0))), max(0.0, float(ts.max(initial=0.0)))
+    grids, Ps, Vs = [], [], []
+    if lo < 0:
+        t, P, V = _integrate(p0, v0, lo, g, k, dt)
+        grids.append(t[::-1][:-1]), Ps.append(P[::-1][:-1]), Vs.append(V[::-1][:-1])
+    t, P, V = _integrate(p0, v0, hi if hi > 0 else dt, g, k, dt)
+    grids.append(t), Ps.append(P), Vs.append(V)
+    grid, P, V = np.concatenate(grids), np.concatenate(Ps), np.concatenate(Vs)
+    pos, vel = _hermite(grid, P, V, g, k, ts)             # (N, ..., 3)
+    return np.moveaxis(pos, 0, -2), np.moveaxis(vel, 0, -2)
