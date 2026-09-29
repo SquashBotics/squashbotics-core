@@ -36,6 +36,7 @@ SURFACE_COLOURS = {"floor": (0, 140, 255), "front": (255, 90, 90), "left": (90, 
 ARC_S, IMPACT_S = 0.5, 1.0
 ARC_COLOUR, RAW_COLOUR = (0, 200, 255), (110, 110, 110)
 RING_SEEN, RING_ARC = (255, 0, 255), (120, 50, 120)
+PRED_COLOUR = (255, 90, 210)
 
 
 def _court_base():
@@ -157,6 +158,40 @@ def draw_fit_court(m, arc, raw, entry, impacts):
                     cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
 
 
+def _future(pred, t_now):
+    X = np.asarray(pred["path"]["X"], float)
+    ts = pred["path"]["t0"] + pred["path"]["dt"] * np.arange(len(X))
+    keep = (ts >= t_now) & np.isfinite(X).all(axis=1)
+    return X[keep]
+
+
+def draw_prediction_court(m, pred, t_now):
+    """Live prediction (a predictions_*.json entry): its future path, the predicted landing with a
+    1-sigma circle on the floor, and when it will land."""
+    fut = _future(pred, t_now)
+    if len(fut) > 1:
+        cv2.polylines(m, [np.array([_pix(X) for X in fut], np.int32)], False, PRED_COLOUR, 2, cv2.LINE_AA)
+    L = pred.get("landing")
+    if L and L["t"] >= t_now:
+        x, y = L["X"][0], L["X"][1]
+        r = L["sd_m"] or 0.0
+        if r > 0:
+            ring = [[x + r * np.cos(a), y + r * np.sin(a), 0.0] for a in np.linspace(0, 2 * np.pi, 40)]
+            cv2.polylines(m, [np.array([_pix(X) for X in ring], np.int32)], True, PRED_COLOUR, 1, cv2.LINE_AA)
+        u, v = _pix([x, y, 0.0])
+        cv2.line(m, (u - 7, v), (u + 7, v), PRED_COLOUR, 2)
+        cv2.line(m, (u, v - 7), (u, v + 7), PRED_COLOUR, 2)
+        txt = f"prediction: lands in {L['t'] - t_now:.2f} s" + (f"  (+-{100 * r:.0f} cm)" if r else "")
+        cv2.putText(m, txt, (10, 46), cv2.FONT_HERSHEY_SIMPLEX, 0.6, PRED_COLOUR, 2)
+
+
+def draw_prediction_camera(f, cam, pred, t_now):
+    fut = _future(pred, t_now)
+    if len(fut) > 1:
+        uv = np.round(cam.project(fut)).astype(np.int32)
+        cv2.polylines(f, [uv], False, PRED_COLOUR, 1, cv2.LINE_AA)
+
+
 def draw_fit_camera(f, cam, arc, entry):
     """The fitted arc projected into a camera image, and a ring at the fitted ball."""
     if len(arc) > 1:
@@ -185,19 +220,22 @@ def _draw_players(f, fp):
                          (255, 200, 0), 1, cv2.LINE_AA)
 
 
-def render(take, detections_path, out, first=None, players=None, fps=114, all_frames=False, fit=None):
+def render(take, detections_path, out, first=None, players=None, fps=114, all_frames=False, fit=None,
+           predictions=None):
     """all_frames=False writes every 2nd frame at fps/2 (still real time): QuickTime plays video
     above ~60 fps as slow motion (a 60 s clip at 114 fps showed as 3 min). `fit`: a loaded
-    fitted_*.json to draw instead of the raw guess trail."""
+    fitted_*.json to draw instead of the raw guess trail. `predictions`: {k: predictions_*.json
+    entry made at frame k}, drawn live (only what was predicted by that frame)."""
     step = 1 if all_frames else 2
     d = json.loads(detections_path.read_text())
     k0, k1, det = d["k0"], d["k1"], d["stereo"]
     if first:
         k1 = min(k1, k0 + first)
     fs = {c: take.frames(c) for c in CAMS}
-    cams = take.cameras() if players is not None or fit is not None else None
-    if fit is not None:
+    cams = take.cameras() if players is not None or fit is not None or predictions is not None else None
+    if fit is not None or predictions is not None:
         mid = take.pair_times()["mid"]
+    if fit is not None:
         ff, n_arc = fit["frames"], int(ARC_S * fps)
     W, H = 960, 600
     enc = subprocess.Popen(
@@ -241,6 +279,10 @@ def render(take, detections_path, out, first=None, players=None, fps=114, all_fr
             draw_fit_court(court, arc, raw, entry, imps)
             for f, c in zip(frames, CAMS):
                 draw_fit_camera(f, cams[c], arc, entry)
+        if predictions is not None and k in predictions:
+            draw_prediction_court(court, predictions[k], mid[k])
+            for f, c in zip(frames, CAMS):
+                draw_prediction_camera(f, cams[c], predictions[k], mid[k])
         canvas = np.hstack(frames + [court])
         txt = f"pair {k}  t={fs['cam0'].t(k):6.2f}s  " + (
             f"X={s['X'][0]:.2f} Y={s['X'][1]:.2f} Z={s['X'][2]:.2f} m  P={s['p']:.2f}" if s else "no guess")

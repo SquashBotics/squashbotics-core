@@ -52,10 +52,18 @@ def main(argv=None):
                    help="keep all 114 fps (QuickTime then plays it as slow motion); default 57 fps")
     s.add_argument("--fit", action="store_true",
                    help="draw the physics fit (fitted_*.json for the --input); default output neural-fitted")
+    s.add_argument("--predict", action="store_true",
+                   help="draw the live predictions (predictions_*.json); default output neural-predicted")
     s = sub.add_parser("track", help="causal tracker over detections -> tracked")
     s.add_argument("take")
     s.add_argument("--input", default="detections_net",
                    help="detections_net | detections (rule-based) (reads NAME.json)")
+    s = sub.add_parser("physics-params", help="bounce and gravity values for prediction, from the fits")
+    s.add_argument("take")
+    s.add_argument("--segments", nargs="+", help="segments whose fits to use (default: all with a fit)")
+    s = sub.add_parser("predict", help="run the live prediction engine over a take and score it")
+    s.add_argument("take")
+    s.add_argument("--input", default="tracked_net", help="tracked_net | tracked (reads NAME.json)")
     s = sub.add_parser("fit", help="physics fit: flights and impacts from the tracked ball -> fitted")
     s.add_argument("take")
     s.add_argument("--input", default="tracked_net", help="tracked_net | tracked (reads NAME.json)")
@@ -155,7 +163,12 @@ def main(argv=None):
             det = take.out_dir / f"{a.input}.json"
             if not det.is_file():
                 raise FileNotFoundError(f"missing {det}: run detect (or track) first")
-            fit = None
+            fit, preds = None, None
+            if a.predict:
+                pp = take.out_dir / f"{a.input.replace('tracked', 'predictions')}.json"
+                if not pp.is_file():
+                    raise FileNotFoundError(f"missing {pp}: run predict first")
+                preds = {p["k"]: p for p in json.loads(pp.read_text())}
             if a.fit:
                 fp = take.out_dir / f"{a.input.replace('tracked', 'fitted')}.json"
                 if not fp.is_file():
@@ -164,9 +177,9 @@ def main(argv=None):
             d = json.loads(det.read_text())
             k1 = min(d["k1"], d["k0"] + a.first) if a.first else d["k1"]
             pl = {c: players_for(take, c, range(d["k0"], k1)) for c in ("cam0", "cam1")}
-            name = a.output or ("neural-fitted" if a.fit else a.input)
+            name = a.output or ("neural-predicted" if a.predict else "neural-fitted" if a.fit else a.input)
             out = render(take, det, take.out_dir / f"{name}.mp4", a.first, pl,
-                         all_frames=a.all_frames, fit=fit)
+                         all_frames=a.all_frames, fit=fit, predictions=preds)
             print(f"wrote {out}")
         elif a.cmd == "track":
             from .detect.rerank import suggestion_accuracy
@@ -199,6 +212,39 @@ def main(argv=None):
                       f"{conf(st['p_normal'])} otherwise)  labelled frames: on the ball "
                       f"{acc['hit']}/{acc['visible']}, no guess when no ball {acc['quiet']}/{acc['invisible']}")
             print(f"wrote {take.out_dir / (name + '.json')}")
+        elif a.cmd == "physics-params":
+            from .predict.params import physics_params
+            names = a.segments or [s for s in (take.segments() if take.segments_path.is_file() else {})
+                                   if (take.track_dir / s / "fitted_net.json").is_file()] or [None]
+            p = physics_params([Take(a.take, s) for s in names])
+            out = take.track_dir / "physics_params.json"
+            out.write_text(json.dumps(p, indent=1))
+            print(f"g = {p['g']:.2f} m/s^2 (from {p['g_flights']} off-wall flights); bounces: "
+                  + ", ".join(f"{s} e {p[s]['e']:.2f} grip {p[s]['grip']:.2f} (n={p[s]['n']})"
+                              for s in ("floor", "side", "back", "front")))
+            print(f"wrote {out}")
+        elif a.cmd == "predict":
+            from .predict.evaluate import run, score, table
+            from .predict.params import load_params
+            src = take.out_dir / f"{a.input}.json"
+            if not src.is_file():
+                raise FileNotFoundError(f"missing {src}: run track first")
+            params = load_params(take.track_dir / "physics_params.json")
+            if params["source"] == "defaults":
+                print("no physics_params.json: using textbook defaults (run physics-params after fit)")
+            tracked = json.loads(src.read_text())
+            preds = run(tracked, take.pair_times() if any(tracked["stereo"].values()) else None,
+                        take.cameras(), params, progress=print) if any(tracked["stereo"].values()) else {}
+            out = take.out_dir / f"{a.input.replace('tracked', 'predictions')}.json"
+            out.write_text(json.dumps([p.to_json() for _, p in sorted(preds.items())]))
+            walls = len({round(p.wall["t"], 2) for p in preds.values()})
+            print(f"{len(preds)} predictions from {walls} front-wall hits")
+            fitted = take.out_dir / f"{a.input.replace('tracked', 'fitted')}.json"
+            if fitted.is_file() and preds:
+                print(table(score(preds, json.loads(fitted.read_text()), take.pair_times())))
+            elif preds:
+                print(f"(no {fitted.name}: run fit to score the predictions)")
+            print(f"wrote {out}")
         elif a.cmd == "fit":
             from .physics.fit import fit_take
             src = take.out_dir / f"{a.input}.json"

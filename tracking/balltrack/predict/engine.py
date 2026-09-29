@@ -105,8 +105,16 @@ class Prediction:
     def to_json(self):
         return {"k": self.k, "t_made": self.t_made, "n_post": self.n_post, "held": self.held,
                 "wall": self.wall, "landing": self.landing, "events": self.events,
-                "path": {"t0": float(self.path["t"][0]), "dt": float(self.path["t"][1] - self.path["t"][0]),
-                         "X": np.round(self.path["X"], 4).tolist()}}
+                "path": self._path_json()}
+
+    def _path_json(self, dt=0.01):
+        """The path resampled every dt (10 ms keeps predictions_*.json small), NaN as null."""
+        ts = self.path["t"]
+        grid = np.arange(ts[0], ts[-1] + 1e-9, dt)
+        X = np.column_stack([np.interp(grid, ts, self.path["X"][:, i]) for i in range(3)])
+        X[grid > ts[np.isfinite(self.path["X"][:, 0])][-1] + 1e-9] = np.nan
+        return {"t0": float(grid[0]), "dt": dt,
+                "X": [[None if np.isnan(v) else round(float(v), 3) for v in row] for row in X]}
 
 
 class Predictor:
@@ -228,7 +236,7 @@ class Predictor:
         if not all(np.isfinite(st[j][1][0]).all() and np.isfinite(st[j][2][0]).all() for j in range(len(st))):
             return self.pred
         tw = st[1][0][0]
-        n_after = sum(f.t > tw for f in self.pre + self.post)
+        n_after = int(sum(f.t > tw for f in self.pre + self.post))
         if n_after < MIN_POST:
             return self.pred                    # not enough of the rebound seen yet
         self.pre_fit = (model.T0, res.x[:3], res.x[3:6])
