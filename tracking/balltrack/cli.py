@@ -54,6 +54,9 @@ def main(argv=None):
     s.add_argument("take")
     s.add_argument("--input", default="detections_net",
                    help="detections_net | detections (rule-based) (reads NAME.json)")
+    s = sub.add_parser("fit", help="physics fit: flights and impacts from the tracked ball -> fitted")
+    s.add_argument("take")
+    s.add_argument("--input", default="tracked_net", help="tracked_net | tracked (reads NAME.json)")
     for s in sub.choices.values():
         s.add_argument("--segment", help="named time range from track/segments.json")
     a = p.parse_args(argv)
@@ -187,6 +190,15 @@ def main(argv=None):
                       f"{conf(st['p_normal'])} otherwise)  labelled frames: on the ball "
                       f"{acc['hit']}/{acc['visible']}, no guess when no ball {acc['quiet']}/{acc['invisible']}")
             print(f"wrote {take.out_dir / (name + '.json')}")
+        elif a.cmd == "fit":
+            from .physics.fit import fit_take
+            src = take.out_dir / f"{a.input}.json"
+            if not src.is_file():
+                raise FileNotFoundError(f"missing {src}: run track first")
+            out = take.out_dir / f"{a.input.replace('tracked', 'fitted')}.json"
+            res = fit_take(take, src, take.out_dir / f"{a.input.replace('tracked', 'detections')}.json")
+            out.write_text(json.dumps(res))
+            print(f"wrote {out}")
         elif a.cmd == "label":
             from .label.server import serve
             serve(take, a.port)
