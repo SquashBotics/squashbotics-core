@@ -2,7 +2,8 @@
 
 - Bounces: restitution (share of the speed into the surface kept) and grip (share of the speed
   along it kept), the median over fitted impacts per surface group: floor, side (left and right
-  walls), back. A group with fewer than MIN_IMPACTS falls back to textbook values.
+  walls), back, front (the engine's prior on the rebound). A group with fewer than MIN_IMPACTS
+  falls back to textbook values.
 - g and drag k for balls off the front wall: each fitted flight that starts at a front-wall
   impact is refitted against its pixels with g (and k, under a weak prior) free, and g is pooled
   by inverse variance. Over all flights g comes out ~9.35; if spin lift is the reason, flights
@@ -17,8 +18,9 @@ from ..physics.lsq import solve
 from ..physics.refine import Obs, _Chain
 
 DEFAULTS = {"g": G, "k": K_DRAG, "floor": {"e": 0.55, "grip": 0.6, "n": 0},
-            "side": {"e": 0.5, "grip": 0.8, "n": 0}, "back": {"e": 0.5, "grip": 0.8, "n": 0}}
-GROUPS = {"floor": "floor", "left": "side", "right": "side", "back": "back"}
+            "side": {"e": 0.5, "grip": 0.8, "n": 0}, "back": {"e": 0.5, "grip": 0.8, "n": 0},
+            "front": {"e": 0.35, "grip": 0.8, "n": 0}}
+GROUPS = {"floor": "floor", "left": "side", "right": "side", "back": "back", "front": "front"}
 MIN_IMPACTS = 3
 MIN_FLIGHTS_G = 3
 CAMS = ("cam0", "cam1")
@@ -26,7 +28,7 @@ CAMS = ("cam0", "cam1")
 
 def bounce_params(impacts):
     out = {}
-    for group in ("floor", "side", "back"):
+    for group in ("floor", "side", "back", "front"):
         v = [(i["restitution"], i["grip"]) for i in impacts
              if GROUPS.get(i["surface"]) == group and i["restitution"] is not None and i["grip"] is not None]
         out[group] = ({"e": float(np.median([a for a, _ in v])), "grip": float(np.median([b for _, b in v])),

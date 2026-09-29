@@ -48,3 +48,9 @@ def test_flight_g_recovers_gravity_on_one_off_wall_flight():
               "v0": (V0[0] * 1.05).tolist(), "pairs": r["k"][m].tolist(), "outliers": []}
     g, sd = flight_g(flight, obs, cams)
     assert g == pytest.approx(9.81, abs=3 * sd + 0.3)
+
+
+def test_front_wall_bounces_are_their_own_group():
+    b = bounce_params([_imp("front", e, 0.8) for e in (0.3, 0.35, 0.4)])
+    assert b["front"] == {"e": 0.35, "grip": 0.8, "n": 3}
+    assert bounce_params([])["front"] == DEFAULTS["front"]

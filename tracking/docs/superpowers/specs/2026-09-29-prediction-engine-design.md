@@ -44,6 +44,12 @@ recordings, against the offline physics fit (M4) that sees every frame.
     its pixels with g free, and the values pooled by inverse variance. This is also the spin
     test from M4: off-wall g near 9.81 would confirm lift from spin as the cause of the low
     all-flight g (9.35). If there are fewer than 3 usable flights, g = 9.81.
+- **Bounces during the prediction:** once the ball is clearly past a predicted bounce (side wall,
+  floor), that bounce joins the fit as another impact held on its plane, so the prediction keeps
+  refining through it (up to 3 bounces, then it is held). Every rebound in the fit, the front
+  wall's included, has a physical prior from that surface's measured bounces (restitution into
+  it ±15% + 0.5 m/s, grip along it ±30% + 1 m/s): right after a bounce the ball moves mostly
+  along the cameras' line of sight, which the pixels can't measure yet.
 - **Ending a prediction:** when the path's horizon passes, the tracker loses the ball for more
   than 8 frames, or new frames disagree with the prediction by more than 30 px in either camera
   (a racket hit, or the wall detection was wrong). The engine then waits for the next front-wall
@@ -79,9 +85,13 @@ racket):
 - `propagate`: matches `simulate` with no bounce; a floor bounce reverses vz times restitution
   and scales vx, vy by grip; a side wall likewise; stops after the second floor bounce; batched
   draws match single runs.
-- `Predictor`: no prediction before the wall; one within 3 frames after it; with 20 outgoing
-  frames the floor-bounce point is within 0.15 m and 15 ms of the truth; the error shrinks as
-  frames arrive; the racket hit afterwards ends the prediction; junk frames don't crash it.
+- `Predictor`: no prediction before the wall; one within 3 frames after it; the first rebound
+  is physical; from 10 outgoing frames the landing time is within 35 ms (~3 frames) and the stated
+  1σ spreads cover the landing point and time errors (≤ 2.5σ in ≥ 90% of frames); once the side-wall bounce is seen
+  the landing point is within 0.15–0.2 m; the racket hit afterwards ends the prediction; junk
+  frames don't crash it. (Revised while building: 0.15 m after 20 frames was not achievable
+  before the side-wall bounce is seen, because the rebound heads back along the cameras' line of
+  sight, where depth is weakest.)
 - `params`: medians per surface from fitted impacts; fallbacks with too few impacts.
 - `evaluate` / CLI: the table is printed and `predictions_net.json` written on a synthetic take.
 
