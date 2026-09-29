@@ -1,5 +1,6 @@
-"""Side-by-side cam0|cam1 video of per-frame ball guesses with a 3D court inset and optional
-player outlines/skeletons, encoded with ffmpeg (hardware H.264 on macOS)."""
+"""Three-panel video, cam0 | cam1 | 3D court, of per-frame ball guesses with optional player
+outlines/skeletons in the camera views and 3D stick figures (with rackets) on the court, encoded
+with ffmpeg (hardware H.264 on macOS)."""
 import json
 import subprocess
 from collections import deque
@@ -7,23 +8,32 @@ from collections import deque
 import cv2
 import numpy as np
 
+from ..bodies import figures
 from ..calib.overlay import court_polylines
 from ..camera import Camera, look_at
 from ..take import CAMS
 
-MW, MH, _F = 420, 300, 330.0
-VCAM = Camera([[_F, 0, MW / 2], [0, _F, MH / 2 - 10], [0, 0, 1]], np.zeros(8),
-              *look_at([-2.5, -5.0, 6.0], [3.4, 5.6, 0.8]), size=(MW, MH))
+PANEL = PW, PH = 960, 600
+_F = 700.0
+VCAM = Camera([[_F, 0, PW / 2], [0, _F, PH / 2 - 20], [0, 0, 1]], np.zeros(8),
+              *look_at([-2.5, -5.0, 6.0], [3.4, 5.6, 0.8]), size=PANEL)
 SKELETON = [(5, 7), (7, 9), (6, 8), (8, 10), (5, 6), (11, 12), (5, 11), (6, 12),
             (11, 13), (13, 15), (12, 14), (14, 16)]
+PLAYER_COLOURS = [(255, 170, 40), (200, 80, 255)]   # BGR: blue, magenta
+EXTRA_COLOUR, RACKET_COLOUR = (160, 160, 160), (80, 230, 255)
+HEAD_R, RACKET_HEAD_R = 0.11, 0.13                  # metres
+# Hide bad triangulations (people cut off at an image edge): joints outside the court (with a
+# margin) and bones longer than any real limb.
+COURT_BOX = np.array([[-0.5, -0.5, -0.3], [6.9, 10.25, 2.6]])
+MAX_BONE = 0.8
 
 
 def _court_base():
-    base = np.full((MH, MW, 3), 30, np.uint8)
+    base = np.full((PH, PW, 3), 30, np.uint8)
     for pl in court_polylines(VCAM, step=0.05):
         cv2.polylines(base, [np.round(pl * 16).astype(np.int32)], False, (170, 170, 170), 1,
                       cv2.LINE_AA, shift=4)
-    cv2.putText(base, "3D court (front wall far end)", (6, 14), cv2.FONT_HERSHEY_SIMPLEX, 0.4,
+    cv2.putText(base, "3D court (front wall far end)", (10, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.6,
                 (200, 200, 200), 1)
     return base
 
@@ -32,20 +42,87 @@ def _pix(X):
     return tuple(int(v) for v in np.round(VCAM.project(np.asarray(X, float)[None])[0]))
 
 
-def _court3d(base, pts):
+def _radius_px(X, r):
+    """Pixel radius of a sphere of radius r (m) at X in the court view."""
+    a, b = VCAM.project(np.array([X, np.asarray(X) + [0.0, 0.0, r]], float))
+    return max(2, int(round(np.linalg.norm(a - b))))
+
+
+def _known(X, j):
+    return not np.isnan(X[j]).any()
+
+
+def _plausible(X):
+    X = np.array(X, float)
+    X[((X < COURT_BOX[0]) | (X > COURT_BOX[1])).any(axis=1)] = np.nan
+    return X
+
+
+def _centre(X):
+    pts = _plausible(X)[[5, 6, 11, 12]]
+    pts = pts[~np.isnan(pts).any(axis=1)]
+    return pts.mean(axis=0) if len(pts) else None
+
+
+def assign_colours(people, last):
+    """Keep each player's colour from frame to frame: greedy nearest to where each colour's player
+    was last seen. `last` (colour slot -> centre) is updated in place."""
+    out, free = [EXTRA_COLOUR] * len(people), set(range(len(PLAYER_COLOURS)))
+    cs = [(_centre(X), i) for i, X in enumerate(people)]
+    pairs = sorted((np.linalg.norm(c - last[s]) if s in last else 1e3, i, s)
+                   for c, i in cs if c is not None for s in free)
+    done = set()
+    for _, i, s in pairs:
+        if i in done or s not in free:
+            continue
+        out[i] = PLAYER_COLOURS[s]
+        last[s] = cs[i][0]
+        free.discard(s)
+        done.add(i)
+    return out
+
+
+def draw_figures(m, people, rackets, colours=None):
+    """3D stick figures (joints in court metres, nan = unknown) and rackets onto the court view."""
+    for i, X in enumerate(people):
+        X = _plausible(X)
+        col = colours[i] if colours else PLAYER_COLOURS[i % len(PLAYER_COLOURS)]
+        feet = [X[j] for j in (15, 16) if _known(X, j)] or [X[j] for j in (11, 12) if _known(X, j)]
+        if feet:
+            f = np.mean(feet, axis=0)
+            cv2.ellipse(m, _pix([f[0], f[1], 0.0]), (14, 5), 0, 0, 360, (70, 70, 70), -1, cv2.LINE_AA)
+        for a, b in SKELETON:
+            if _known(X, a) and _known(X, b) and np.linalg.norm(X[a] - X[b]) <= MAX_BONE:
+                cv2.line(m, _pix(X[a]), _pix(X[b]), col, 2, cv2.LINE_AA)
+        neck = (X[5] + X[6]) / 2 if _known(X, 5) and _known(X, 6) else None
+        head = X[0] if _known(X, 0) else (neck + [0.0, 0.0, 0.25] if neck is not None else None)
+        if head is not None:
+            if neck is not None:
+                cv2.line(m, _pix(neck), _pix(head), col, 2, cv2.LINE_AA)
+            cv2.circle(m, _pix(head), _radius_px(head, HEAD_R), col, 2, cv2.LINE_AA)
+    for a, b in rackets:
+        if np.isnan(_plausible([a, b])).any():
+            continue
+        if not np.allclose(a, b):
+            cv2.line(m, _pix(a), _pix(b), RACKET_COLOUR, 2, cv2.LINE_AA)
+        cv2.circle(m, _pix(b), _radius_px(b, RACKET_HEAD_R), RACKET_COLOUR, 2, cv2.LINE_AA)
+
+
+def _court3d(base, pts, people=(), rackets=(), colours=None):
     m = base.copy()
+    draw_figures(m, people, rackets, colours)
     for i, (k, X) in enumerate(pts):
         if i and k - pts[i - 1][0] <= 3:
             a = (i + 1) / len(pts)
-            cv2.line(m, _pix(pts[i - 1][1]), _pix(X), (0, int(160 + 95 * a), 255), 1, cv2.LINE_AA)
+            cv2.line(m, _pix(pts[i - 1][1]), _pix(X), (0, int(160 + 95 * a), 255), 2, cv2.LINE_AA)
     if pts:
         X = pts[-1][1]
         floor = [X[0], X[1], 0.0]
         cv2.line(m, _pix(X), _pix(floor), (120, 120, 120), 1, cv2.LINE_AA)
-        cv2.ellipse(m, _pix(floor), (5, 2), 0, 0, 360, (90, 90, 90), -1, cv2.LINE_AA)
-        cv2.circle(m, _pix(X), 5, (0, 255, 0), -1, cv2.LINE_AA)
-        cv2.putText(m, f"x {X[0]:.1f}  y {X[1]:.1f}  z {X[2]:.1f} m", (6, MH - 8),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 255, 0), 1)
+        cv2.ellipse(m, _pix(floor), (7, 3), 0, 0, 360, (90, 90, 90), -1, cv2.LINE_AA)
+        cv2.circle(m, _pix(X), 7, (0, 255, 0), -1, cv2.LINE_AA)
+        cv2.putText(m, f"x {X[0]:.1f}  y {X[1]:.1f}  z {X[2]:.1f} m", (10, PH - 14),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 1)
     return m
 
 
@@ -72,12 +149,13 @@ def render(take, detections_path, out, first=None, players=None, fps=114):
     if first:
         k1 = min(k1, k0 + first)
     fs = {c: take.frames(c) for c in CAMS}
+    cams = take.cameras() if players is not None else None
     W, H = 960, 600
     enc = subprocess.Popen(
-        ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{2 * W}x{H}",
+        ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{2 * W + PW}x{H}",
          "-r", str(fps), "-i", "-", "-c:v", "h264_videotoolbox", "-b:v", "8M", "-pix_fmt", "yuv420p",
          str(out)], stdin=subprocess.PIPE)
-    base, trail = _court_base(), deque(maxlen=20)
+    base, trail, last = _court_base(), deque(maxlen=20), {}
     for k in range(k0, k1):
         s = det.get(str(k))
         trail.append((k, s))
@@ -93,12 +171,16 @@ def render(take, detections_path, out, first=None, players=None, fps=114):
             if s:
                 cv2.circle(f, (int(round(s[c][0])), int(round(s[c][1]))), 9, (0, 255, 0), 2, cv2.LINE_AA)
             cv2.putText(f, c, (10, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
-        canvas = np.hstack(frames)
+        people, rackets = [], []
+        if cams is not None and all(k in players[c] for c in CAMS):
+            people, rackets = figures(players["cam0"][k], players["cam1"][k], cams["cam0"], cams["cam1"])
+        court = _court3d(base, [(kk, ss["X"]) for kk, ss in trail if ss], people, rackets,
+                         assign_colours(people, last))
+        canvas = np.hstack(frames + [court])
         txt = f"pair {k}  t={fs['cam0'].t(k):6.2f}s  " + (
             f"X={s['X'][0]:.2f} Y={s['X'][1]:.2f} Z={s['X'][2]:.2f} m  P={s['p']:.2f}" if s else "no guess")
         cv2.putText(canvas, txt, (10, H - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 4)
         cv2.putText(canvas, txt, (10, H - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1)
-        canvas[10:10 + MH, 2 * W - MW - 10:2 * W - 10] = _court3d(base, [(kk, ss["X"]) for kk, ss in trail if ss])
         enc.stdin.write(canvas.tobytes())
     enc.stdin.close()
     if enc.wait() != 0:

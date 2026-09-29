@@ -142,6 +142,13 @@ def build_scene(fp0, fp1, cam0, cam1):
                  {"cam0": _ankles2d(fp0.people), "cam1": _ankles2d(fp1.people)})
 
 
+def figures(fp0, fp1, cam0, cam1):
+    """For drawing: (17, 3) joints of each person seen in both cameras, and rackets as
+    (wrist or centre, head) point pairs."""
+    joints = [X for _, _, X in match_people(fp0.people, fp1.people, cam0, cam1)]
+    return joints, [(a, b) for a, b, _ in racket_capsules(fp0.rackets, fp1.rackets, joints, cam0, cam1)]
+
+
 def _ramp(d, lo):
     return lo + (1.0 - lo) * float(np.clip((d - BODY_NEAR) / (BODY_FAR - BODY_NEAR), 0.0, 1.0))
 

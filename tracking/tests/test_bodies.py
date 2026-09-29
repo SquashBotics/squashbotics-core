@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from balltrack.bodies import (BODY_FACTOR, FOOT_FACTOR, LOOSE_FACTOR, RACKET_FACTOR, Scene, ball_factor,
-                              body_capsules, build_scene, capsule_distance, match_people)
+                              body_capsules, build_scene, capsule_distance, figures, match_people)
 from balltrack.players import FramePlayers, Person, Racket
 
 JOINTS = {0: (0, 0, 1.70), 1: (-0.04, 0, 1.73), 2: (0.04, 0, 1.73), 3: (-0.08, 0, 1.70),
@@ -127,3 +127,15 @@ def test_2d_shoe_rule_ignores_ball_far_in_front(synth_cams):
     c0 = synth_cams["cam0"]
     near = c0.center() + 0.55 * (shoe - c0.center())          # ~2.7 m in front of the foot
     assert ball_factor(scene, near, _uv(synth_cams, shoe)) == 1.0
+
+
+def test_figures_give_3d_joints_and_racket_from_wrist(synth_cams):
+    c0, c1 = synth_cams["cam0"], synth_cams["cam1"]
+    P = standing(3.0, 6.0)
+    R = P[10] + np.array([0.35, 0.25, 0.25])
+    box = lambda cam: [*(cam.project(R[None])[0] - 8).tolist(), *(cam.project(R[None])[0] + 8).tolist()]
+    people, rackets = figures(FramePlayers([seen(c0, P)], [Racket(box(c0), 0.6)]),
+                              FramePlayers([seen(c1, P)], [Racket(box(c1), 0.6)]), c0, c1)
+    assert len(people) == 1 and np.nanmax(np.abs(people[0] - P)) < 1e-3
+    (a, b), = rackets
+    assert np.allclose(a, P[10], atol=1e-3) and np.linalg.norm(b - R) < 0.2
