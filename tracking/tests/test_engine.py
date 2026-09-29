@@ -131,3 +131,16 @@ def test_a_detection_that_never_yields_a_prediction_times_out(rally, monkeypatch
         if k == 46 + 2 + E.MAX_WAIT + 3:
             assert not pr.active                   # gave up, watching for the next hit again
             break
+
+
+def test_predictions_never_depend_on_later_frames(run, rally):
+    """Cut the stream at frame K: every prediction up to K is exactly what the full run made."""
+    cams, r = rally
+    for K in (50, 75, 140):
+        pr = Predictor(cams, PARAMS)
+        cut = {k: pr.update(k, f) for k, f in _frames(r) if k <= K}
+        for k in cut:
+            a, b = cut[k], run[k]
+            assert (a is None) == (b is None), k
+            if a is not None:
+                assert a.to_json() == b.to_json(), k
