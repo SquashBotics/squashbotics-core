@@ -72,3 +72,20 @@ def test_label_server_roundtrip(session_take, synth_cams):
 def test_cli_label_without_bootstrap(fake_take, capsys):
     assert main(["label", str(fake_take)]) == 1
     assert "run bootstrap first" in capsys.readouterr().err
+
+
+def test_quick_page_is_default_and_pair_page_kept(session_take):
+    srv = make_server(Take(session_take), 0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    try:
+        st, body = _req(base + "/")
+        assert st == 200 and b'id="quick"' in body
+        st, body = _req(base + "/pair")
+        assert st == 200 and b'id="cam1"' in body
+        # a single-camera label (no label in the other camera) is accepted and saved
+        st, body = _req(base + "/api/label", {"cam": "cam1", "pair": 7, "visible": True, "u": 12.5, "v": 30})
+        assert st == 200 and json.loads(body)["labels"]["cam1"]["7"]["u"] == 12.5
+        assert "7" not in json.loads(body)["labels"]["cam0"]
+    finally:
+        srv.shutdown()

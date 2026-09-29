@@ -1,0 +1,129 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Click the ball</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #111; color: #ddd; font: 13px system-ui, sans-serif; overflow: hidden; }
+  #bar { height: 28px; display: flex; align-items: center; gap: 16px; padding: 0 10px; }
+  #prog { flex: 1; height: 6px; background: #333; border-radius: 3px; overflow: hidden; }
+  #fill { height: 100%; width: 0; background: #3a7; }
+  .keys { color: #999; }
+  #quick { display: block; margin: 0 auto; cursor: crosshair; }
+  #loupe { position: fixed; display: none; pointer-events: none; border: 2px solid #fff; image-rendering: pixelated; }
+</style></head>
+<body>
+<div id="bar"><span id="info">loading…</span><div id="prog"><div id="fill"></div></div>
+  <span class="keys">click = ball · space or right-click = no ball · backspace = undo</span></div>
+<canvas id="quick"></canvas>
+<canvas id="loupe" width="180" height="180"></canvas>
+<script>
+// One camera image at a time: click the ball (or space / right-click for "no ball") and it
+// moves on. Each clip is done frame by frame for cam0, then the same frames for cam1.
+const cv = document.getElementById('quick'), ctx = cv.getContext('2d');
+const lp = document.getElementById('loupe'), lx = lp.getContext('2d');
+const LZ = 6, imgs = new Map();
+let sess, items = [], idx = 0, S = 1, mouse = null, busy = false;
+// OpenCV pixel centres are integers; canvas pixel i spans [i, i+1).
+const toS = u => (u + 0.5) * S, toU = x => x / S - 0.5;
+const lab = (c, p) => sess.labels[c][String(p)];
+
+function img(c, p) {
+  const key = c + ':' + p;
+  if (!imgs.has(key)) {
+    const im = new Image();
+    im.onload = () => { const it = items[idx]; if (it && it.cam === c && it.pair === p) draw(); };
+    im.src = `/frame/${c}/${p}.jpg`;
+    imgs.set(key, im);
+  }
+  return imgs.get(key);
+}
+function preload() {
+  for (let i = idx; i < Math.min(items.length, idx + 12); i++) img(items[i].cam, items[i].pair);
+  if (imgs.size > 300) [...imgs.keys()].slice(0, imgs.size - 300).forEach(k => imgs.delete(k));
+}
+function fit() {
+  const [w, h] = sess.image_size;
+  S = Math.min(window.innerWidth / w, (window.innerHeight - 30) / h);
+  cv.width = Math.floor(w * S); cv.height = Math.floor(h * S);
+}
+async function init() {
+  sess = await (await fetch('/api/session')).json();
+  for (const cl of sess.clips)
+    for (const cam of ['cam0', 'cam1'])
+      for (const p of cl.pairs) items.push({ cam, pair: p, clip: cl });
+  fit();
+  window.onresize = () => { fit(); draw(); };
+  const first = items.findIndex(it => !lab(it.cam, it.pair));
+  idx = first < 0 ? items.length - 1 : first;
+  preload(); draw();
+}
+function ring(u, v, r, style, width) {
+  ctx.strokeStyle = style; ctx.lineWidth = width;
+  ctx.beginPath(); ctx.arc(toS(u), toS(v), r, 0, 2 * Math.PI); ctx.stroke();
+}
+function draw() {
+  const it = items[idx], im = img(it.cam, it.pair);
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, cv.width, cv.height);
+  if (im.complete && im.naturalWidth) ctx.drawImage(im, 0, 0, cv.width, cv.height);
+  const prev = lab(it.cam, it.pair - 1);          // where the ball was a frame ago
+  if (prev && prev.visible && it.clip.pairs.includes(it.pair - 1)) ring(prev.u, prev.v, 16, 'rgba(0,255,255,0.45)', 1.5);
+  const L = lab(it.cam, it.pair);                 // shown when revisiting after undo
+  if (L && L.visible) ring(L.u, L.v, 8, '#0f0', 2);
+  const done = items.filter(x => lab(x.cam, x.pair)).length;
+  document.getElementById('info').textContent =
+    `${done} / ${items.length} labelled · clip ${sess.clips.indexOf(it.clip) + 1}/${sess.clips.length}` +
+    ` (${it.clip.split}) · ${it.cam} · frame ${it.clip.pairs.indexOf(it.pair) + 1}/${it.clip.pairs.length}`;
+  document.getElementById('fill').style.width = (100 * done / items.length) + '%';
+  loupe();
+}
+async function save(body) {
+  const it = items[idx];
+  const r = await fetch('/api/label', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(Object.assign({ cam: it.cam, pair: it.pair }, body)) });
+  const j = await r.json();
+  it.clip.pairs.forEach(q => delete sess.labels[it.cam][String(q)]);   // interpolated fills may change
+  Object.assign(sess.labels[it.cam], j.labels[it.cam]);
+}
+async function act(body) {
+  if (busy) return;
+  busy = true;
+  try { await save(body); idx = Math.min(items.length - 1, idx + 1); preload(); draw(); }
+  finally { busy = false; }
+}
+cv.onmousedown = e => {
+  e.preventDefault();
+  const r = cv.getBoundingClientRect(), u = toU(e.clientX - r.left), v = toU(e.clientY - r.top);
+  if (e.button === 0) act({ visible: true, u, v });
+  else if (e.button === 2) act({ visible: false });
+};
+cv.oncontextmenu = e => e.preventDefault();
+cv.onmousemove = e => {
+  const r = cv.getBoundingClientRect();
+  mouse = { x: e.clientX, y: e.clientY, u: toU(e.clientX - r.left), v: toU(e.clientY - r.top) };
+  loupe();
+};
+cv.onmouseleave = () => { mouse = null; loupe(); };
+window.onkeydown = async e => {
+  if (e.key === ' ') { e.preventDefault(); act({ visible: false }); }
+  else if (e.key === 'Backspace') {
+    e.preventDefault();
+    if (busy || idx === 0) return;
+    busy = true;
+    try { idx -= 1; await save({ clear: true }); preload(); draw(); } finally { busy = false; }
+  }
+};
+function loupe() {
+  if (!mouse) { lp.style.display = 'none'; return; }
+  const it = items[idx], im = img(it.cam, it.pair), L = lp.width, s = L / LZ;
+  lp.style.display = 'block';
+  lp.style.left = Math.min(window.innerWidth - L - 8, mouse.x + 24) + 'px';
+  lp.style.top = Math.max(8, mouse.y - L - 24) + 'px';
+  lx.imageSmoothingEnabled = false; lx.fillStyle = '#000'; lx.fillRect(0, 0, L, L);
+  if (im.complete && im.naturalWidth) lx.drawImage(im, mouse.u + 0.5 - s / 2, mouse.v + 0.5 - s / 2, s, s, 0, 0, L, L);
+  const c = L / 2;
+  lx.strokeStyle = '#f0f'; lx.beginPath();
+  lx.moveTo(c, c - 10); lx.lineTo(c, c - 3); lx.moveTo(c, c + 3); lx.lineTo(c, c + 10);
+  lx.moveTo(c - 10, c); lx.lineTo(c - 3, c); lx.moveTo(c + 3, c); lx.lineTo(c + 10, c);
+  lx.stroke();
+}
+init();
+</script>
+</body></html>

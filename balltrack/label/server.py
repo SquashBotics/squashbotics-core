@@ -52,7 +52,9 @@ def make_server(take, port, host="127.0.0.1"):
 
         def do_GET(self):
             m = FRAME_RE.match(self.path)
-            if self.path == "/":
+            if self.path == "/":          # one image at a time: click the ball
+                self._send(200, (STATIC / "quick.html").read_bytes(), "text/html; charset=utf-8")
+            elif self.path == "/pair":    # the two-camera tool with guesses and epipolar curves
                 self._send(200, (STATIC / "label.html").read_bytes(), "text/html; charset=utf-8")
             elif self.path == "/api/session":
                 with lock:
