@@ -23,6 +23,13 @@ SHORTLIST = 15      # most ball-like per camera that are tried as stereo pairs
 MIN_PAIR = 0.25     # p0 * p1 below this -> no stereo suggestion
 RADIUS = 3.0        # px: a candidate this close to a label is "the ball"
 KEEP_PAIRS = 5      # stereo pairs kept per frame for the tracker
+# Pinpointing: candidates can sit 3-8 px off the ball's centre, and at 9 m a few px is 1-2 m of
+# depth. The re-ranker is trained on patches centred exactly on the ball (with 5 px-off
+# patches as negatives), so searching around a candidate for its peak score finds the centre.
+PIN_TOP = 15
+COARSE = [(du, dv) for du in range(-4, 5, 2) for dv in range(-4, 5, 2)]
+FINE = [(du, dv) for du in (-1, 0, 1) for dv in (-1, 0, 1)]
+SHIFT_NEG = 5.0     # px: training patches this far off the ball count as "not ball"
 PAIR_MIN = 0.01     # ...if their value is at least this
 
 
@@ -43,6 +50,37 @@ def patch_stack(prev, cur, nxt, background, points, size=PATCH):
         y = int(np.clip(round(pt[1]), 0, H - 1))
         out[i] = padded[:, y:y + size, x:x + size]
     return out
+
+
+def _parabola(a, b, c):
+    """Sub-pixel offset of the peak of three samples at -1, 0, +1 (0 if not a peak)."""
+    den = a - 2 * b + c
+    return 0.0 if den >= -1e-9 else float(np.clip(0.5 * (a - c) / den, -0.5, 0.5))
+
+
+def pinpoint(fr, background, cands, probs, scorer, top=PIN_TOP):
+    """Move each of the `top` most ball-like candidates to where the scorer peaks within ±5 px
+    (coarse grid, then ±1 px, then a parabola for sub-pixel). Returns (cands, probs)."""
+    cands, probs = [tuple(c) for c in cands], np.asarray(probs, float).copy()
+    idx = [int(i) for i in np.argsort(-probs)[:top]]
+    if not idx:
+        return cands, probs
+    base = [(round(cands[i][0]), round(cands[i][1])) for i in idx]
+    pc = scorer(patch_stack(*fr, background, [(u + du, v + dv) for u, v in base for du, dv in COARSE]))
+    pc = np.asarray(pc).reshape(len(idx), len(COARSE))
+    mid = [(u + COARSE[int(np.argmax(pc[n]))][0], v + COARSE[int(np.argmax(pc[n]))][1]) for n, (u, v) in enumerate(base)]
+    pf = scorer(patch_stack(*fr, background, [(u + du, v + dv) for u, v in mid for du, dv in FINE]))
+    pf = np.asarray(pf).reshape(len(idx), len(FINE))
+    for n, i in enumerate(idx):
+        j = int(np.argmax(pf[n]))
+        u, v = mid[n][0] + FINE[j][0], mid[n][1] + FINE[j][1]
+        if j == 4:
+            g = pf[n].reshape(3, 3)            # [du index, dv index]
+            u, v = u + _parabola(g[0, 1], g[1, 1], g[2, 1]), v + _parabola(g[1, 0], g[1, 1], g[1, 2])
+        if pf[n, j] >= probs[i]:
+            cands[i] = (float(u), float(v)) + tuple(cands[i][2:])
+            probs[i] = float(pf[n, j])
+    return cands, probs
 
 
 def pick_suggestion(cands, probs, cams, min_pair=MIN_PAIR, keep=3, shortlist=SHORTLIST, adjust=None):
@@ -81,8 +119,10 @@ def pick_suggestion(cands, probs, cams, min_pair=MIN_PAIR, keep=3, shortlist=SHO
 def training_set(take, store, clip_of, k=K_ALL, radius=RADIUS):
     """Patches for every motion candidate in human-labelled frames.
 
-    y = 1 for the candidate at the label (the label itself if no candidate is that close);
-    every other candidate, and all candidates in frames marked not visible, is y = 0.
+    y = 1 for a patch centred exactly on the label, plus four "not centred" negatives SHIFT_NEG
+    px off it (so the model learns to peak on the ball's centre, which pinpoint relies on).
+    Candidates within `radius` of the label are left out; every other candidate, and all
+    candidates in frames marked not visible, is y = 0.
     g = the clip id of each example, for splitting by clip. Interpolated labels are skipped.
     """
     X, y, g = [], [], []
@@ -99,11 +139,14 @@ def training_set(take, store, clip_of, k=K_ALL, radius=RADIUS):
             a, b = neighbours(p, n)
             fr = (fs.frame(a), fs.frame(p), fs.frame(b))
             pts = [cand[:2] for cand in motion_candidates(*fr, bg, mask, **dict(CAND_KW, k=k))]
-            ys = [bool(lab["visible"] and np.hypot(u - lab["u"], v - lab["v"]) <= radius)
-                  for u, v in pts]
-            if lab["visible"] and not any(ys):
-                pts.append((lab["u"], lab["v"]))
-                ys.append(True)
+            if lab["visible"]:
+                pts = [(u, v) for u, v in pts if np.hypot(u - lab["u"], v - lab["v"]) > radius]
+            ys = [False] * len(pts)
+            if lab["visible"]:
+                lu, lv = lab["u"], lab["v"]
+                pts += [(lu, lv)] + [(lu + du, lv + dv) for du, dv in
+                                     ((SHIFT_NEG, 0), (-SHIFT_NEG, 0), (0, SHIFT_NEG), (0, -SHIFT_NEG))]
+                ys += [True, False, False, False, False]
             if pts:
                 X.append(patch_stack(*fr, bg, pts))
                 y += ys
