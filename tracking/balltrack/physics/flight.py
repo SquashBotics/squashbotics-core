@@ -15,8 +15,9 @@ DT = 0.002          # s: RK4 step (error ~1e-9 m over a second at squash speeds)
 
 
 def _accel(v, g, k):
+    """g, k: scalars, or arrays broadcasting against v[..., :1] (per batch row)."""
     a = -k * np.linalg.norm(v, axis=-1, keepdims=True) * v
-    a[..., 2] -= g
+    a[..., 2:3] -= g
     return a
 
 
@@ -63,12 +64,37 @@ def simulate(p0, v0, ts, g=G, k=K_DRAG, dt=DT):
     p0, v0 = np.asarray(p0, float), np.asarray(v0, float)
     ts = np.asarray(ts, float)
     lo, hi = min(0.0, float(ts.min(initial=0.0))), max(0.0, float(ts.max(initial=0.0)))
+    grid, P, V = _grid(p0, v0, lo, hi, g, k, dt)
+    pos, vel = _hermite(grid, P, V, g, k, ts)             # (N, ..., 3)
+    return np.moveaxis(pos, 0, -2), np.moveaxis(vel, 0, -2)
+
+
+def _grid(p0, v0, lo, hi, g, k, dt):
     grids, Ps, Vs = [], [], []
     if lo < 0:
         t, P, V = _integrate(p0, v0, lo, g, k, dt)
         grids.append(t[::-1][:-1]), Ps.append(P[::-1][:-1]), Vs.append(V[::-1][:-1])
     t, P, V = _integrate(p0, v0, hi if hi > 0 else dt, g, k, dt)
     grids.append(t), Ps.append(P), Vs.append(V)
-    grid, P, V = np.concatenate(grids), np.concatenate(Ps), np.concatenate(Vs)
-    pos, vel = _hermite(grid, P, V, g, k, ts)             # (N, ..., 3)
-    return np.moveaxis(pos, 0, -2), np.moveaxis(vel, 0, -2)
+    return np.concatenate(grids), np.concatenate(Ps), np.concatenate(Vs)
+
+
+def simulate_each(p0, v0, ts, g=G, k=K_DRAG, dt=DT):
+    """Like simulate, but row b of the batch (B, 3) is read at its own times ts[b] (B, N).
+    g and k may be scalars or per-row arrays (B,)."""
+    p0, v0, ts = np.asarray(p0, float), np.asarray(v0, float), np.asarray(ts, float)
+    B = len(p0)
+    g = np.broadcast_to(np.asarray(g, float), (B,))[:, None]
+    k = np.broadcast_to(np.asarray(k, float), (B,))[:, None]
+    lo, hi = min(0.0, float(ts.min(initial=0.0))), max(0.0, float(ts.max(initial=0.0)))
+    grid, P, V = _grid(p0, v0, lo, hi, g, k, dt)             # (M,), (M, B, 3)
+    i = np.clip(np.searchsorted(grid, ts, side="right") - 1, 0, len(grid) - 2)   # (B, N)
+    rows = np.arange(B)[:, None]
+    h = (grid[i + 1] - grid[i])[..., None]
+    s = ((ts - grid[i]) / h[..., 0])[..., None]
+    q0, q1, w0, w1 = P[i, rows], P[i + 1, rows], V[i, rows], V[i + 1, rows]
+    gg, kk = g[:, :, None], k[:, :, None]
+    a0, a1 = _accel(w0, gg, kk), _accel(w1, gg, kk)
+    h00, h10, h01, h11 = 2 * s**3 - 3 * s**2 + 1, s**3 - 2 * s**2 + s, -2 * s**3 + 3 * s**2, s**3 - s**2
+    return (h00 * q0 + h10 * h * w0 + h01 * q1 + h11 * h * w1,
+            h00 * w0 + h10 * h * a0 + h01 * w1 + h11 * h * a1)

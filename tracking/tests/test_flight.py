@@ -27,3 +27,14 @@ def test_batched_equals_separate_calls():
     for i in range(2):
         p, v = simulate(p0[i], v0[i], ts)
         assert np.allclose(pos[i], p) and np.allclose(vel[i], v)
+
+
+def test_simulate_each_row_at_its_own_times():
+    from balltrack.physics.flight import simulate_each
+    p0 = np.array([[1.0, 2.0, 1.0], [3.0, 4.0, 0.5]])
+    v0 = np.array([[5.0, 20.0, 3.0], [-2.0, 10.0, 6.0]])
+    ts = np.array([[0.0, 0.1, 0.33], [-0.01, 0.2, 0.9]])
+    pos, vel = simulate_each(p0, v0, ts)
+    for i in range(2):
+        p, v = simulate(p0[i], v0[i], ts[i])
+        assert np.allclose(pos[i], p, atol=1e-9) and np.allclose(vel[i], v, atol=1e-9)

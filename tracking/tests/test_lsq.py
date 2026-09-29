@@ -36,3 +36,15 @@ def test_soft_l1_shrugs_off_a_gross_outlier():
 def test_not_ok_when_residuals_are_not_finite():
     r = solve(lambda X: np.full((len(X), 3), np.nan), np.zeros(2))
     assert not r.ok
+
+
+def test_exact_residuals_stay_quadratic_under_soft_l1():
+    """A hard constraint written as a big residual must not be down-weighted like an outlier."""
+    t = np.linspace(0, 1, 30)
+    y = 2.0 + 3.0 * t
+    def fun(X):                       # the line, plus "intercept must be 5" as a 1e-3-scale penalty
+        return np.hstack([_line(t, y)(X), (X[:, :1] - 5.0) / 1e-3])
+    soft = solve(fun, np.zeros(2), f_scale=0.1)
+    exact = solve(fun, np.zeros(2), f_scale=0.1, n_exact=1)
+    assert abs(exact.x[0] - 5.0) < 1e-3
+    assert abs(soft.x[0] - 5.0) > abs(exact.x[0] - 5.0)
