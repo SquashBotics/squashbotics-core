@@ -13,6 +13,10 @@ from .motion import motion_candidates, neighbours, valid_mask
 from .rerank import CAND_KW, KEEP_PAIRS, patch_stack, pick_suggestion
 
 CLIP_LEN = 16
+# The heatmap network's scores are on their own scale: correct ball peaks median ~0.34, junk on
+# no-ball images median 0.06 (90% <= 0.10). So its candidate pairs need P0*P1 >= ~0.02 (about
+# 0.14 per camera), not the re-ranker's 0.25.
+NET_MIN_PAIR = 0.02
 VAL_FRAC = 0.15
 
 
@@ -76,7 +80,8 @@ def suggest(take, pairs, scorer=None, workers=8, players=None, net=None):
             if players is not None:
                 scene = build_scene(players["cam0"][k], players["cam1"][k], cams["cam0"], cams["cam1"])
                 adjust = lambda X, uv: ball_factor(scene, X, uv)
-            return k, pick_suggestion(cands, probs, cams, adjust=adjust)
+            return k, pick_suggestion(cands, probs, cams, adjust=adjust,
+                                      **({"min_pair": NET_MIN_PAIR} if net is not None else {}))
         m = match_candidates(cands["cam0"], cands["cam1"], cams["cam0"], cams["cam1"])
         best = None
         if m:

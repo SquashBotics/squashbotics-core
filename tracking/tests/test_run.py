@@ -83,3 +83,21 @@ def test_suggest_with_net(stereo_take):
     for k in (10, 20, 30):
         s = suggest(t, [k], net=net_for(k), workers=1)[k]["stereo"]
         assert s and all(np.hypot(*(np.array(s[c]) - truth[c][k])) < 1e-6 for c in ("cam0", "cam1"))
+
+
+def test_suggest_with_net_uses_its_own_threshold(stereo_take):
+    """The network's correct peaks score ~0.2-0.5 (its junk ~0.06); a product threshold sized for
+    re-ranker probabilities (0.25) would throw most of them away."""
+    take_dir, truth = stereo_take
+    from balltrack.detect.bootstrap import suggest
+
+    def net_for(k):
+        cams = iter(["cam0", "cam1"])
+        class Net:
+            def detect(self, *args, **kw):
+                u, v = truth[next(cams)][k]
+                return [(float(u), float(v), 0.3)]
+        return Net()
+
+    s = suggest(Take(take_dir), [12], net=net_for(12), workers=1)[12]["stereo"]
+    assert s is not None
