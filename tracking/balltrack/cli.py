@@ -160,7 +160,7 @@ def main(argv=None):
             from .detect.rerank import suggestion_accuracy
             from .detect.run import image_jumps, stability
             from .label.store import LabelStore
-            from .track.online import track_range
+            from .track.online import NET, RULES, track_range
             det = take.out_dir / f"{a.input}.json"
             if not det.is_file():
                 raise FileNotFoundError(f"missing {det}: run detect first")
@@ -169,7 +169,9 @@ def main(argv=None):
                 raise ValueError(f"{det} has no candidate pairs: re-run detect")
             k0, k1 = d["k0"], d["k1"]
             raw = {int(k): v for k, v in d["stereo"].items()}
-            tracked = track_range({int(k): v for k, v in d["pairs"].items()}, k0, k1)
+            detector = d.get("detector", "net" if "net" in a.input else "rules")   # older files: by name
+            tracked = track_range({int(k): v for k, v in d["pairs"].items()}, k0, k1,
+                                  NET if detector == "net" else RULES)
             name = "tracked" if a.input == "detections" else a.input.replace("detections", "tracked")
             (take.out_dir / f"{name}.json").write_text(json.dumps(
                 {"k0": k0, "k1": k1, "stereo": {str(k): v for k, v in tracked.items()}}))

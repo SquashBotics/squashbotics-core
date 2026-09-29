@@ -76,3 +76,27 @@ def test_pingpong_penalty_is_not_stuck_on_a_slow_ball():
     frames = {k: [ball2(k)] + ([junk] if k % 2 else []) for k in range(40)}
     outs = track_range(frames, 0, 40)
     assert all(near(outs[k], ball2(k)) for k in range(14, 40))
+
+
+def _twin(k):
+    """A second peak on the same close-up ball, 5 px off (a big ball can give two heatmap peaks)."""
+    b = ball(k)
+    return dict(b, cam0=[b["cam0"][0] + 5, b["cam0"][1]], cam1=[b["cam1"][0] + 5, b["cam1"][1]])
+
+
+def test_twin_peaks_on_one_ball_do_not_blank_the_output():
+    from balltrack.track.online import NET, Settings
+    # both peaks for a while, then only one of them per frame, alternating
+    frames = {k: [ball(k), _twin(k)] if k < 8 else [ball(k) if k % 2 else _twin(k)] for k in range(30)}
+    merged = track_range(frames, 0, 30, settings=NET)
+    assert all(merged[k] is not None for k in range(CONFIRM, 30))
+    unmerged = track_range(frames, 0, 30, settings=Settings(**{**vars(NET), "merge_px": 0.0}))
+    assert any(unmerged[k] is None for k in range(8, 30))       # the bug the merge fixes
+
+
+def test_network_settings_track_its_weaker_scores():
+    from balltrack.track.online import NET, RULES
+    frames = {k: [c(100.0 + 10 * k, 300.0, 0.05)] for k in range(20)}   # a real ball at network scale
+    assert all(v is None for v in track_range(frames, 0, 20, settings=RULES).values())
+    out = track_range(frames, 0, 20, settings=NET)
+    assert all(out[k] is not None for k in range(CONFIRM, 20))

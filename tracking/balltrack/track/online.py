@@ -17,6 +17,12 @@ It stops guesses ping-ponging between the ball and look-alikes (shoes, rackets, 
   jumping to another track, unless a confirmed challenger is clearly more ball-like.
 
 ball value = candidate value (P0 * P1 * player factor) x min(1, hits / CONFIRM) x penalty
+
+Detectors score on different scales, so the value cut-offs come in per-detector Settings:
+the re-ranker's real balls score ~1.0, the network's ~0.25. The network also often puts two
+peaks ~5 px apart on a close (large) ball; left alone they become twin tracks, and when the
+twin that isn't being shown gets the frame's only sighting the output blanks, so network
+candidates this close in both cameras are merged (strongest kept) first.
 """
 from dataclasses import dataclass, field
 
@@ -26,11 +32,29 @@ CAMS = ("cam0", "cam1")
 GATE_PX, GATE_SPEED = 30.0, 0.6
 MAX_GAP = 8
 CONFIRM = 4
-SPAWN_MIN = 0.1
 SWITCH_MARGIN = 2.0
-OUT_MIN = 0.05
 PINGPONG_WINDOW, PINGPONG_SWAPS, PINGPONG_FACTOR = 10, 3, 0.1
 HOLD = 3                # frames to show nothing (not jump) while the output track is unseen
+
+
+@dataclass(frozen=True)
+class Settings:
+    spawn_min: float = 0.1     # a new track needs a candidate at least this ball-like
+    out_min: float = 0.05      # show nothing below this ball value
+    merge_px: float = 0.0      # merge candidates this close in both cameras (0: off)
+
+
+RULES = Settings()                                          # motion blobs + re-ranker
+NET = Settings(spawn_min=0.02, out_min=0.01, merge_px=12.0)  # trained heatmap network
+
+
+def merge_close(pairs, px):
+    """Strongest first; drop candidates within px (in both cameras) of a kept one."""
+    out = []
+    for p in sorted(pairs, key=lambda p: -p["value"]):
+        if all(max(np.hypot(*np.subtract(p[c], q[c])) for c in CAMS) > px for q in out):
+            out.append(p)
+    return out
 
 
 @dataclass
@@ -57,8 +81,9 @@ class Track:
 
 
 class OnlineTracker:
-    def __init__(self):
+    def __init__(self, settings=RULES):
         self.tracks, self.next_id, self.out_id, self.top = [], 0, None, []
+        self.settings = settings
 
     def _ball_value(self, t, cand):
         return cand["value"] * min(1.0, t.hits / CONFIRM) * t.penalty
@@ -67,6 +92,8 @@ class OnlineTracker:
         """pairs: this frame's stereo candidates [{cam0, cam1, X, value}]. Returns the ball for
         frame k ({cam0, cam1, X, p, ball_value, value, track}) or None, using frames <= k only."""
         self.tracks = [t for t in self.tracks if k - t.k <= MAX_GAP]
+        if self.settings.merge_px > 0:
+            pairs = merge_close(pairs, self.settings.merge_px)
         cands = [dict(p, uv={c: np.asarray(p[c], float) for c in CAMS}) for p in pairs]
         links = []
         for ti, t in enumerate(self.tracks):
@@ -90,7 +117,7 @@ class OnlineTracker:
             live[ti] = ci
             used.add(ci)
         for ci, cd in enumerate(cands):
-            if ci not in used and cd["value"] >= SPAWN_MIN:
+            if ci not in used and cd["value"] >= self.settings.spawn_min:
                 self.tracks.append(Track(self.next_id, k, cd["uv"], {c: np.zeros(2) for c in CAMS},
                                          values=[cd["value"]]))
                 self.next_id += 1
@@ -127,7 +154,7 @@ class OnlineTracker:
             return None                    # the ball was missed this frame: wait, don't jump
         else:
             choice = best
-        if choice is None or bv[choice] < OUT_MIN:
+        if choice is None or bv[choice] < self.settings.out_min:
             return None
         t, cd = self.tracks[choice], cands[live[choice]]
         self.out_id = t.id
@@ -136,7 +163,7 @@ class OnlineTracker:
                 "value": cd["value"], "track": t.id}
 
 
-def track_range(frames, k0, k1):
+def track_range(frames, k0, k1, settings=RULES):
     """Run the tracker over pairs k0..k1-1 in order; frames maps pair -> candidate list."""
-    tr = OnlineTracker()
+    tr = OnlineTracker(settings)
     return {k: tr.step(k, frames.get(k, [])) for k in range(k0, k1)}

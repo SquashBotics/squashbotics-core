@@ -45,7 +45,7 @@ def detect_range(take, first=None, use_players=True, scorer=None, detector=None,
         for k, v in suggest(take, pairs, scorer, workers, players=pl, net=net).items():
             res[k] = v["stereo"]
             cand_pairs[k] = v.get("pairs", [])
-        out.write_text(json.dumps({"k0": k0, "k1": pairs[-1] + 1,
+        out.write_text(json.dumps({"k0": k0, "k1": pairs[-1] + 1, "detector": "net" if net is not None else "rules",
                                    "stereo": {str(k): v for k, v in sorted(res.items())},
                                    "pairs": {str(k): v for k, v in sorted(cand_pairs.items())}}))
         progress(f"{pairs[-1] + 1 - k0}/{k1 - k0} pairs")

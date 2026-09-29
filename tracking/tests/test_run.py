@@ -139,3 +139,26 @@ def test_stability_separates_one_frame_excursions():
     assert r["jumps_per_min"] == pytest.approx(2 * 60.0)     # the clip is 1 s long
     assert r["p_excursion"] == pytest.approx(0.05) and r["p_normal"] == pytest.approx(0.3)
     assert stability({0: None, 1: None})["excursions"] == 0
+
+
+def test_track_uses_the_settings_of_the_detector_that_made_the_file(stereo_take):
+    take_dir, _ = stereo_take
+    t = Take(take_dir)
+    weak = lambda k: [{"cam0": [100.0 + 10 * k, 300.0], "cam1": [105.0 + 10 * k, 300.0],
+                       "X": [1.0, 1.0, 1.0], "value": 0.05}]           # a ball at network scale
+    doc = lambda det: {"k0": 0, "k1": 20, "stereo": {str(k): None for k in range(20)},
+                       "pairs": {str(k): weak(k) for k in range(20)}, **({"detector": det} if det else {})}
+    for name, det, tracked in (("detections_net", None, True), ("detections", None, False),
+                               ("detections", "net", True), ("detections_net", "rules", False)):
+        (t.out_dir / f"{name}.json").write_text(json.dumps(doc(det)))
+        assert main(["track", str(take_dir), "--input", name]) == 0
+        out = json.loads((t.out_dir / name.replace("detections", "tracked")).with_suffix(".json").read_text())
+        assert any(v is not None for v in out["stereo"].values()) == tracked, (name, det)
+
+
+def test_detect_range_records_the_detector(stereo_take):
+    take_dir, _ = stereo_take
+    out = Take(take_dir).out_dir / "det.json"
+    detect_range(Take(take_dir), first=3, scorer=lambda P: np.full(len(P), 0.9, np.float32),
+                 detector=NoPlayers(), out=out, progress=lambda *a: None)
+    assert json.loads(out.read_text())["detector"] == "rules"
