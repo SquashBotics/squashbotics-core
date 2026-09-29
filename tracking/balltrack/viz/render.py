@@ -143,7 +143,10 @@ def _draw_players(f, fp):
                          (255, 200, 0), 1, cv2.LINE_AA)
 
 
-def render(take, detections_path, out, first=None, players=None, fps=114):
+def render(take, detections_path, out, first=None, players=None, fps=114, all_frames=False):
+    """all_frames=False writes every 2nd frame at fps/2 (still real time): QuickTime plays video
+    above ~60 fps as slow motion (a 60 s clip at 114 fps showed as 3 min)."""
+    step = 1 if all_frames else 2
     d = json.loads(detections_path.read_text())
     k0, k1, det = d["k0"], d["k1"], d["stereo"]
     if first:
@@ -153,7 +156,7 @@ def render(take, detections_path, out, first=None, players=None, fps=114):
     W, H = 960, 600
     enc = subprocess.Popen(
         ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{2 * W + PW}x{H}",
-         "-r", str(fps), "-i", "-", "-c:v", "h264_videotoolbox", "-b:v", "8M", "-pix_fmt", "yuv420p",
+         "-r", str(fps // step), "-i", "-", "-c:v", "h264_videotoolbox", "-b:v", "8M", "-pix_fmt", "yuv420p",
          str(out)], stdin=subprocess.PIPE)
     base, trail, last = _court_base(), deque(maxlen=20), {}
     for k in range(k0, k1):
@@ -181,7 +184,8 @@ def render(take, detections_path, out, first=None, players=None, fps=114):
             f"X={s['X'][0]:.2f} Y={s['X'][1]:.2f} Z={s['X'][2]:.2f} m  P={s['p']:.2f}" if s else "no guess")
         cv2.putText(canvas, txt, (10, H - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 4)
         cv2.putText(canvas, txt, (10, H - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1)
-        enc.stdin.write(canvas.tobytes())
+        if (k - k0) % step == 0:
+            enc.stdin.write(canvas.tobytes())
     enc.stdin.close()
     if enc.wait() != 0:
         raise RuntimeError(f"ffmpeg failed writing {out}")

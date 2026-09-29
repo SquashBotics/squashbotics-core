@@ -47,6 +47,8 @@ def main(argv=None):
     s.add_argument("--input", default="detections",
                    help="detections | detections_noplayers | tracked (reads NAME.json, writes NAME.mp4)")
     s.add_argument("--output", help="video name (default: the --input name)")
+    s.add_argument("--all-frames", action="store_true",
+                   help="keep all 114 fps (QuickTime then plays it as slow motion); default 57 fps")
     s = sub.add_parser("track", help="causal tracker over detections -> tracked")
     s.add_argument("take")
     s.add_argument("--input", default="detections", help="detections | detections_net (reads NAME.json)")
@@ -149,7 +151,8 @@ def main(argv=None):
             d = json.loads(det.read_text())
             k1 = min(d["k1"], d["k0"] + a.first) if a.first else d["k1"]
             pl = {c: players_for(take, c, range(d["k0"], k1)) for c in ("cam0", "cam1")}
-            out = render(take, det, take.out_dir / f"{a.output or a.input}.mp4", a.first, pl)
+            out = render(take, det, take.out_dir / f"{a.output or a.input}.mp4", a.first, pl,
+                         all_frames=a.all_frames)
             print(f"wrote {out}")
         elif a.cmd == "track":
             from .detect.rerank import suggestion_accuracy

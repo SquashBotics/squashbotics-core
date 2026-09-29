@@ -17,10 +17,18 @@ def test_render_writes_video_with_all_frames(stereo_take):
     fp = FramePlayers([Person([100, 100, 200, 400], [[150, 150 + 10 * j, 0.9] for j in range(17)],
                               [[100, 100], [200, 100], [200, 400], [100, 400]])], [])
     out = render(t, det, t.out_dir / "v.mp4", players={c: {k: fp for k in range(12)} for c in ("cam0", "cam1")})
-    w, n = subprocess.run(["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0",
-                           "-show_entries", "stream=nb_read_frames,width", "-of", "csv=p=0", str(out)],
-                          capture_output=True, text=True, check=True).stdout.strip().split(",")
-    assert int(n) == 12 and int(w) == 3 * 960                  # cam0 | cam1 | 3D court
+    w, fps, n = _probe(out)
+    assert int(w) == 3 * 960                                   # cam0 | cam1 | 3D court
+    # QuickTime plays > ~60 fps video as slow motion: every 2nd frame at 57 fps, still real time
+    assert fps == "57/1" and int(n) == 6
+    w, fps, n = _probe(render(t, det, t.out_dir / "all.mp4", all_frames=True))
+    assert fps == "114/1" and int(n) == 12
+
+
+def _probe(path):
+    return subprocess.run(["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0",
+                           "-show_entries", "stream=width,r_frame_rate,nb_read_frames", "-of", "csv=p=0",
+                           str(path)], capture_output=True, text=True, check=True).stdout.strip().split(",")
 
 
 def test_draw_figures_draws_stickman_and_racket_on_the_court_panel():
