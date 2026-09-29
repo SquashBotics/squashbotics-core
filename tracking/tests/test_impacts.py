@@ -6,16 +6,28 @@ from balltrack.physics.impacts import PLANES, bounce, classify
 DOWN, UP = np.array([1.0, 2.0, -5.0]), np.array([1.0, 2.0, 3.0])
 
 
-def test_floor_needs_low_and_vz_down_then_up():
+def test_floor_needs_low_and_falling_then_rising():
     assert classify([3.0, 5.0, 0.05], DOWN, UP) == "floor"
     assert classify([3.0, 5.0, 0.10], UP, UP * [1, 1, 2]) == "racket"      # low but no flip
+    assert classify([3.0, 5.0, 0.37], DOWN, UP) == "racket"                 # a low volley
 
 
-@pytest.mark.parametrize("X,surface", [([3.0, 9.6, 1.5], "front"), ([0.1, 5.0, 1.5], "left"),
-                                       ([6.3, 5.0, 1.5], "right"), ([3.0, 0.1, 1.0], "back"),
-                                       ([3.0, 5.0, 1.0], "racket")])
-def test_walls_and_racket(X, surface):
-    assert classify(X, UP, -UP) == surface
+@pytest.mark.parametrize("X,v_in,v_out,surface", [
+    ([3.0, 9.0, 1.5], [0.5, 15.0, 1.0], [0.4, -6.0, 1.0], "front"),   # forward -> back, near the front
+    ([3.0, 0.8, 1.0], [0.5, -6.0, 1.0], [0.4, 3.0, 1.0], "back"),
+    ([0.6, 5.0, 1.5], [-4.0, 3.0, 1.0], [2.0, 2.0, 1.0], "left"),
+    ([5.8, 5.0, 1.5], [4.0, 3.0, 1.0], [-2.0, 2.0, 1.0], "right"),
+    ([3.0, 5.0, 1.0], [0.5, -6.0, 1.0], [1.0, 14.0, 4.0], "racket"),  # sent forward mid-court
+    ([3.0, 9.0, 1.5], [0.5, -6.0, 1.0], [0.5, 12.0, 3.0], "racket"),  # near the front, but hit forward
+])
+def test_walls_by_velocity_reversal_near_them(X, v_in, v_out, surface):
+    assert classify(X, np.array(v_in), np.array(v_out)) == surface
+
+
+def test_corner_goes_to_the_surface_with_the_bigger_reversal():
+    # front-right corner: vy flips hard, vx only a little
+    assert classify([5.9, 9.3, 1.5], np.array([1.0, 15.0, 0.0]), np.array([-0.5, -6.0, 0.0])) == "front"
+    assert classify([5.9, 9.3, 1.5], np.array([6.0, 1.0, 0.0]), np.array([-3.0, -0.5, 0.0])) == "right"
 
 
 def test_floor_wins_in_a_corner():
