@@ -45,9 +45,15 @@ def test_evaluate_players_needs_labelled_clips(stereo_take):
         evaluate_players(Take(take_dir), detector=NoPlayers())
 
 
-def test_cli_detect_without_reranker(stereo_take, capsys):
+def test_cli_detect_uses_the_network_by_default(stereo_take, capsys):
     take_dir, _ = stereo_take
     assert main(["detect", str(take_dir), "--first", "5"]) == 1
+    assert "run train-detector first" in capsys.readouterr().err
+
+
+def test_cli_detect_rules_without_reranker(stereo_take, capsys):
+    take_dir, _ = stereo_take
+    assert main(["detect", str(take_dir), "--first", "5", "--rules"]) == 1
     assert "run rerank first" in capsys.readouterr().err
 
 
@@ -61,7 +67,7 @@ def test_image_jumps():
 def test_cli_track_needs_pairs(stereo_take, capsys):
     take_dir, _ = stereo_take
     t = Take(take_dir)
-    (t.out_dir / "detections.json").write_text(json.dumps({"k0": 0, "k1": 2, "stereo": {"0": None, "1": None}}))
+    (t.out_dir / "detections_net.json").write_text(json.dumps({"k0": 0, "k1": 2, "stereo": {"0": None, "1": None}}))
     assert main(["track", str(take_dir)]) == 1
     assert "re-run detect" in capsys.readouterr().err
 
@@ -111,3 +117,25 @@ def test_cli_track_reports_the_file_it_wrote(stereo_take, capsys):
     assert main(["track", str(take_dir), "--input", "detections_net"]) == 0
     assert (t.out_dir / "tracked_net.json").is_file()
     assert capsys.readouterr().out.strip().endswith("tracked_net.json")
+
+
+def test_cli_track_defaults_to_the_network_and_reports_stability(stereo_take, capsys):
+    take_dir, _ = stereo_take
+    t = Take(take_dir)
+    (t.out_dir / "detections_net.json").write_text(json.dumps(
+        {"k0": 0, "k1": 3, "stereo": {"0": None, "1": None, "2": None}, "pairs": {"0": [], "1": [], "2": []}}))
+    assert main(["track", str(take_dir)]) == 0
+    assert (t.out_dir / "tracked_net.json").is_file()
+    assert "jumps per minute" in capsys.readouterr().out
+
+
+def test_stability_separates_one_frame_excursions():
+    from balltrack.detect.run import stability
+    g = lambda u, p: {"cam0": [u, 100.0], "cam1": [u, 100.0], "p": p}
+    s = {k: g(100 + 2 * k, 0.3) for k in range(114)}        # one minute... of 114 frames, smooth
+    s[50] = g(600, 0.05)                                     # one frame on a shoe, low confidence
+    r = stability(s, fps=114)
+    assert r["jumps"] == 2 and r["excursions"] == 1          # out and back
+    assert r["jumps_per_min"] == pytest.approx(2 * 60.0)     # the clip is 1 s long
+    assert r["p_excursion"] == pytest.approx(0.05) and r["p_normal"] == pytest.approx(0.3)
+    assert stability({0: None, 1: None})["excursions"] == 0

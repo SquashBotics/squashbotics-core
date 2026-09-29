@@ -67,6 +67,28 @@ def image_jumps(stereo, px=80.0):
                max(np.hypot(*np.subtract(stereo[b][c], stereo[a][c])) for c in CAMS) > px)
 
 
+def _px(a, b):
+    return max(np.hypot(*np.subtract(a[c], b[c])) for c in CAMS)
+
+
+def stability(stereo, fps=114, px=80.0, back=40.0):
+    """What you see in the video: jumps between consecutive guesses (> px in either camera, per
+    minute), one-frame excursions (a guess far from both neighbours, which are close to each
+    other: a hop onto a shoe or racket and back) and the median confidence on those excursions
+    against every other guess. A detector the tracker can clean up is much less sure of its
+    excursions."""
+    s = {int(k): v for k, v in stereo.items()}
+    ks = sorted(k for k, v in s.items() if v)
+    jumps = sum(1 for a, b in zip(ks, ks[1:]) if b == a + 1 and _px(s[a], s[b]) > px)
+    exc = {k for k in ks if s.get(k - 1) and s.get(k + 1) and _px(s[k], s[k - 1]) > px
+           and _px(s[k], s[k + 1]) > px and _px(s[k - 1], s[k + 1]) <= back}
+    med = lambda ps: float(np.median(ps)) if ps else None
+    n = max(len(s), 1)
+    return {"jumps": jumps, "jumps_per_min": jumps * 60.0 * fps / n, "excursions": len(exc),
+            "p_excursion": med([s[k]["p"] for k in exc if "p" in s[k]]),
+            "p_normal": med([s[k]["p"] for k in ks if k not in exc and "p" in s[k]])}
+
+
 def evaluate_players(take, n_splits=4, n_hold=4, epochs=40, workers=8, detector=None):
     """Held-out accuracy of the re-ranked guess with and without the player factor."""
     from .rerank_model import make_scorer, train

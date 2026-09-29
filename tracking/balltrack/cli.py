@@ -35,7 +35,8 @@ def main(argv=None):
     s.add_argument("take")
     s.add_argument("--first", type=int)
     s.add_argument("--no-players", action="store_true")
-    s.add_argument("--net", action="store_true", help="use the trained network (models/detector.pt)")
+    s.add_argument("--rules", action="store_true",
+                   help="motion blobs + re-ranker instead of the trained network (models/detector.pt)")
     s = sub.add_parser("train-detector", help="train the ball heatmap network on your labels")
     s.add_argument("take")
     s.add_argument("--epochs", type=int, default=40)
@@ -44,14 +45,15 @@ def main(argv=None):
     s = sub.add_parser("render", help="video of the ball guesses with a 3D court and players")
     s.add_argument("take")
     s.add_argument("--first", type=int)
-    s.add_argument("--input", default="detections",
-                   help="detections | detections_noplayers | tracked (reads NAME.json, writes NAME.mp4)")
+    s.add_argument("--input", default="tracked_net",
+                   help="tracked_net | detections_net | tracked | detections (reads NAME.json, writes NAME.mp4)")
     s.add_argument("--output", help="video name (default: the --input name)")
     s.add_argument("--all-frames", action="store_true",
                    help="keep all 114 fps (QuickTime then plays it as slow motion); default 57 fps")
     s = sub.add_parser("track", help="causal tracker over detections -> tracked")
     s.add_argument("take")
-    s.add_argument("--input", default="detections", help="detections | detections_net (reads NAME.json)")
+    s.add_argument("--input", default="detections_net",
+                   help="detections_net | detections (rule-based) (reads NAME.json)")
     for s in sub.choices.values():
         s.add_argument("--segment", help="named time range from track/segments.json")
     a = p.parse_args(argv)
@@ -119,7 +121,7 @@ def main(argv=None):
         elif a.cmd == "detect":
             from .detect.run import detect_range, teleports
             net = None
-            if a.net:
+            if not a.rules:
                 from .net.infer import NetDetector
                 path = take.out_dir / "models" / "detector.pt"
                 if not path.is_file():
@@ -156,7 +158,7 @@ def main(argv=None):
             print(f"wrote {out}")
         elif a.cmd == "track":
             from .detect.rerank import suggestion_accuracy
-            from .detect.run import image_jumps
+            from .detect.run import image_jumps, stability
             from .label.store import LabelStore
             from .track.online import track_range
             det = take.out_dir / f"{a.input}.json"
@@ -175,8 +177,12 @@ def main(argv=None):
             labelled = [k for k in range(k0, k1) if store.get("cam0", k) and store.get("cam1", k)]
             for label, s_ in (("raw", raw), ("tracked", tracked)):
                 acc = suggestion_accuracy({str(k): {"stereo": v} for k, v in s_.items()}, store, labelled)
+                st = stability(s_)
+                conf = lambda p: "-" if p is None else f"{p:.2f}"
                 print(f"{label:8s} guesses {sum(v is not None for v in s_.values()):5d}  "
-                      f"jumps >80 px {image_jumps(s_):4d}  labelled frames: on the ball "
+                      f"jumps >80 px {image_jumps(s_):4d} ({st['jumps_per_min']:.0f} jumps per minute), "
+                      f"one-frame excursions {st['excursions']} (median P {conf(st['p_excursion'])} vs "
+                      f"{conf(st['p_normal'])} otherwise)  labelled frames: on the ball "
                       f"{acc['hit']}/{acc['visible']}, no guess when no ball {acc['quiet']}/{acc['invisible']}")
             print(f"wrote {take.out_dir / (name + '.json')}")
         elif a.cmd == "label":
