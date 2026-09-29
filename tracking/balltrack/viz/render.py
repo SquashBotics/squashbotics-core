@@ -1,6 +1,11 @@
 """Three-panel video, cam0 | cam1 | 3D court, of per-frame ball guesses with optional player
 outlines/skeletons in the camera views and 3D stick figures (with rackets) on the court, encoded
-with ffmpeg (hardware H.264 on macOS)."""
+with ffmpeg (hardware H.264 on macOS).
+
+With a physics fit (fitted_*.json), the court shows the fitted arc over the last ARC_S, the raw
+triangulated points faintly, a cross per impact (coloured by surface, kept IMPACT_S) and the
+fitted speed and height; each camera view shows the arc projected and a ring at the fitted
+position, dimmer where only the arc (no detection) placed the ball."""
 import json
 import subprocess
 from collections import deque
@@ -26,6 +31,11 @@ HEAD_R, RACKET_HEAD_R = 0.11, 0.13                  # metres
 # margin) and bones longer than any real limb.
 COURT_BOX = np.array([[-0.5, -0.5, -0.3], [6.9, 10.25, 2.6]])
 MAX_BONE = 0.8
+SURFACE_COLOURS = {"floor": (0, 140, 255), "front": (255, 90, 90), "left": (90, 210, 90),
+                   "right": (90, 210, 90), "back": (220, 220, 90), "racket": (60, 60, 255)}
+ARC_S, IMPACT_S = 0.5, 1.0
+ARC_COLOUR, RAW_COLOUR = (0, 200, 255), (110, 110, 110)
+RING_SEEN, RING_ARC = (255, 0, 255), (120, 50, 120)
 
 
 def _court_base():
@@ -126,6 +136,38 @@ def _court3d(base, pts, people=(), rackets=(), colours=None):
     return m
 
 
+def draw_fit_court(m, arc, raw, entry, impacts):
+    """Fitted arc (list of 3D points, oldest first), raw points, the fitted ball and impacts."""
+    for X in raw:
+        cv2.circle(m, _pix(X), 2, RAW_COLOUR, -1, cv2.LINE_AA)
+    if len(arc) > 1:
+        cv2.polylines(m, [np.array([_pix(X) for X in arc], np.int32)], False, ARC_COLOUR, 2, cv2.LINE_AA)
+    for imp in impacts:
+        u, v = _pix(imp["X"])
+        col = SURFACE_COLOURS[imp["surface"]]
+        cv2.line(m, (u - 8, v - 8), (u + 8, v + 8), col, 3)
+        cv2.line(m, (u - 8, v + 8), (u + 8, v - 8), col, 3)
+        cv2.putText(m, imp["surface"], (u + 10, v - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.45, col, 1, cv2.LINE_AA)
+    if entry:
+        X = entry["X"]
+        cv2.line(m, _pix(X), _pix([X[0], X[1], 0.0]), (120, 120, 120), 1, cv2.LINE_AA)
+        cv2.ellipse(m, _pix([X[0], X[1], 0.0]), (7, 3), 0, 0, 360, (90, 90, 90), -1, cv2.LINE_AA)
+        cv2.circle(m, _pix(X), 7, (0, 255, 0), -1, cv2.LINE_AA)
+        cv2.putText(m, f"{entry['speed_kmh']:.0f} km/h   height {X[2]:.2f} m", (10, PH - 14),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
+
+
+def draw_fit_camera(f, cam, arc, entry):
+    """The fitted arc projected into a camera image, and a ring at the fitted ball."""
+    if len(arc) > 1:
+        uv = np.round(cam.project(np.array(arc))).astype(np.int32)
+        cv2.polylines(f, [uv], False, ARC_COLOUR, 1, cv2.LINE_AA)
+    if entry:
+        u, v = (int(x) for x in np.round(cam.project(np.array([entry["X"]]))[0]))
+        seen = entry["source"] != "arc"
+        cv2.circle(f, (u, v), 14, RING_SEEN if seen else RING_ARC, 2 if seen else 1, cv2.LINE_AA)
+
+
 def _draw_players(f, fp):
     over = f.copy()
     for p in fp.people:
@@ -143,16 +185,20 @@ def _draw_players(f, fp):
                          (255, 200, 0), 1, cv2.LINE_AA)
 
 
-def render(take, detections_path, out, first=None, players=None, fps=114, all_frames=False):
+def render(take, detections_path, out, first=None, players=None, fps=114, all_frames=False, fit=None):
     """all_frames=False writes every 2nd frame at fps/2 (still real time): QuickTime plays video
-    above ~60 fps as slow motion (a 60 s clip at 114 fps showed as 3 min)."""
+    above ~60 fps as slow motion (a 60 s clip at 114 fps showed as 3 min). `fit`: a loaded
+    fitted_*.json to draw instead of the raw guess trail."""
     step = 1 if all_frames else 2
     d = json.loads(detections_path.read_text())
     k0, k1, det = d["k0"], d["k1"], d["stereo"]
     if first:
         k1 = min(k1, k0 + first)
     fs = {c: take.frames(c) for c in CAMS}
-    cams = take.cameras() if players is not None else None
+    cams = take.cameras() if players is not None or fit is not None else None
+    if fit is not None:
+        mid = take.pair_times()["mid"]
+        ff, n_arc = fit["frames"], int(ARC_S * fps)
     W, H = 960, 600
     enc = subprocess.Popen(
         ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{2 * W + PW}x{H}",
@@ -175,10 +221,26 @@ def render(take, detections_path, out, first=None, players=None, fps=114, all_fr
                 cv2.circle(f, (int(round(s[c][0])), int(round(s[c][1]))), 9, (0, 255, 0), 2, cv2.LINE_AA)
             cv2.putText(f, c, (10, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
         people, rackets = [], []
-        if cams is not None and all(k in players[c] for c in CAMS):
+        if players is not None and all(k in players[c] for c in CAMS):
             people, rackets = figures(players["cam0"][k], players["cam1"][k], cams["cam0"], cams["cam1"])
-        court = _court3d(base, [(kk, ss["X"]) for kk, ss in trail if ss], people, rackets,
-                         assign_colours(people, last))
+        if fit is None:
+            court = _court3d(base, [(kk, ss["X"]) for kk, ss in trail if ss], people, rackets,
+                             assign_colours(people, last))
+        else:
+            arc = []
+            for kk in range(k - n_arc, k + 1):
+                if str(kk) in ff:
+                    arc.append(np.array(ff[str(kk)]["X"]))
+                elif kk < k:
+                    arc = []                               # a gap breaks the arc
+            entry = ff.get(str(k))
+            imps = [i for i in fit["impacts"] if mid[k] - IMPACT_S <= i["t"] <= mid[k]]
+            raw = [det[str(kk)]["X"] for kk in range(k - n_arc, k + 1) if det.get(str(kk))]
+            court = base.copy()
+            draw_figures(court, people, rackets, assign_colours(people, last))
+            draw_fit_court(court, arc, raw, entry, imps)
+            for f, c in zip(frames, CAMS):
+                draw_fit_camera(f, cams[c], arc, entry)
         canvas = np.hstack(frames + [court])
         txt = f"pair {k}  t={fs['cam0'].t(k):6.2f}s  " + (
             f"X={s['X'][0]:.2f} Y={s['X'][1]:.2f} Z={s['X'][2]:.2f} m  P={s['p']:.2f}" if s else "no guess")

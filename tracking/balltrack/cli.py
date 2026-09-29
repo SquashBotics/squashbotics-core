@@ -50,6 +50,8 @@ def main(argv=None):
     s.add_argument("--output", help="video name (default: the --input name)")
     s.add_argument("--all-frames", action="store_true",
                    help="keep all 114 fps (QuickTime then plays it as slow motion); default 57 fps")
+    s.add_argument("--fit", action="store_true",
+                   help="draw the physics fit (fitted_*.json for the --input); default output neural-fitted")
     s = sub.add_parser("track", help="causal tracker over detections -> tracked")
     s.add_argument("take")
     s.add_argument("--input", default="detections_net",
@@ -153,11 +155,18 @@ def main(argv=None):
             det = take.out_dir / f"{a.input}.json"
             if not det.is_file():
                 raise FileNotFoundError(f"missing {det}: run detect (or track) first")
+            fit = None
+            if a.fit:
+                fp = take.out_dir / f"{a.input.replace('tracked', 'fitted')}.json"
+                if not fp.is_file():
+                    raise FileNotFoundError(f"missing {fp}: run fit first")
+                fit = json.loads(fp.read_text())
             d = json.loads(det.read_text())
             k1 = min(d["k1"], d["k0"] + a.first) if a.first else d["k1"]
             pl = {c: players_for(take, c, range(d["k0"], k1)) for c in ("cam0", "cam1")}
-            out = render(take, det, take.out_dir / f"{a.output or a.input}.mp4", a.first, pl,
-                         all_frames=a.all_frames)
+            name = a.output or ("neural-fitted" if a.fit else a.input)
+            out = render(take, det, take.out_dir / f"{name}.mp4", a.first, pl,
+                         all_frames=a.all_frames, fit=fit)
             print(f"wrote {out}")
         elif a.cmd == "track":
             from .detect.rerank import suggestion_accuracy
