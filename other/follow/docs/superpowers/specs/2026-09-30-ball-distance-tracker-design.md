@@ -18,16 +18,28 @@ moves.** Later parts move this onto the Jetson's camera and send the command to 
 
 ## Detection (OpenCV)
 
-- Frames from the Mac webcam (`cv2.VideoCapture(0)`).
-- **Acquire:** threshold dark regions (adaptive, so lighting changes matter less), clean up with a
-  small morphological open, keep contours that are round (circularity >= 0.7), filled (solidity
-  >= 0.85) and within a plausible size range (6 px up to 1/3 of the frame height). The best
-  candidate is the roundest with the strongest dark contrast to its surroundings.
-- **Follow:** once found, search only a window around the last position (3x the ball's size, at
-  least 80 px), preferring the candidate nearest the prediction and of similar size (within
-  ±35%). If nothing is found for 10 frames, go back to acquiring over the whole frame.
-- Output per frame: found, centre (x, y), apparent diameter (px, from the enclosing circle),
-  smoothed over the last 5 detections (median of the diameter, mean of the centre).
+- Frames from the Mac webcam (`cv2.VideoCapture(0)`, 1280x720).
+- **Brightness** is the brightest colour channel (HSV value), not grey: a black ball is dark in
+  every channel, while a red court line, skin or a coloured object is bright in one. (In grey, a
+  red line was nearly as dark as the ball and merged with it.)
+- **Where to look:** regions much darker than their neighbourhood (adaptive threshold, 40 levels),
+  cleaned at several sizes (5, 9, 15, 25 px) so thin dark things touching the ball (a cable, a
+  line) are cut off.
+- **Is it a ball, exactly where and how big:** OpenCV's circle finder (HoughCircles, ALT mode) on
+  each blob's brightness edges, requiring a near-perfect circle (0.9). The ball's outline gives a
+  clean arc even where a contact shadow blurs its bottom; squares and elongated blobs fail.
+  Balls under 16 px are too small for it and are judged on the blob (round, filling >= 75% of
+  its enclosing circle; a square fills 64%), minus ~1 px of blur halo. A ball must be >= 20
+  levels darker than the ring around it; that contrast is its score. (Blob-shape thresholds
+  alone could not separate a square once cleaning had rounded its corners, nor a ball merged
+  with its shadow: measured while building.)
+- **Follow:** once found (the best candidate on 2 consecutive frames at the same place), search
+  only a window around the last position (3x the ball's size, at least 80 px), taking the
+  candidate nearest it within +-35% of the current size. 10 frames without one: back to searching
+  the whole frame.
+- Smoothing: diameter = median of the last 5 detections (fingers over the ball make one-frame
+  glitches), centre = mean of the last 3.
+- Speed (Mac, 720p): ~6 ms per frame while following, ~24 ms searching the whole frame.
 
 ## Control (what it would send)
 
@@ -61,9 +73,11 @@ cache):
 
 ## Testing
 
-- `detect`: a dark ball drawn on a cluttered synthetic frame at several sizes is found with its
-  diameter within 10%; a dark square and a dark ellipse of the same size are not chosen; after the
-  ball is hidden for 20 frames it is re-acquired; in follow mode a second, distant ball is ignored.
+- `detect`: a dark ball drawn on a cluttered synthetic frame at 12-90 px is found with its
+  diameter within 10%; a dark square and a 2:1 ellipse are not chosen; a dark cable across the
+  ball doesn't hide it; a real photo (ball on a red court line, with its shadow) is found at the
+  right place and size; after the ball is hidden for 20 frames it is re-acquired; in follow mode
+  a second, distant ball is ignored; a one-frame size glitch is smoothed out.
 - `control`: at the target size and centred -> `V 0 0 0`; smaller -> positive y (toward), bigger
   -> negative y; ball right of centre -> positive r and x; everything clamped to the cap; lost for
   > 0.3 s -> zeros; no target -> zeros.
