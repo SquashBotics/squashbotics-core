@@ -102,3 +102,22 @@ def test_real_photo_ball_on_a_red_court_line():
     assert c, "nothing found"
     assert abs(c[0].cx - 215) < 6 and abs(c[0].cy - 112) < 6
     assert 40 < c[0].d < 56
+
+
+def test_a_very_cluttered_frame_is_searched_fast_and_the_ball_still_found():
+    import time
+    rng = np.random.default_rng(9)
+    f = scene(9)
+    for _ in range(250):                           # lots of dark junk: knobs, text, shadows
+        x, y, s = int(rng.integers(0, W)), int(rng.integers(0, H)), int(rng.integers(6, 40))
+        if rng.random() < 0.5:
+            cv2.rectangle(f, (x, y), (x + s, y + int(s * rng.uniform(0.3, 2))), (40, 40, 40), -1)
+        else:
+            cv2.ellipse(f, (x, y), (s, max(3, s // 3)), float(rng.uniform(0, 180)), 0, 360, (40, 40, 40), -1)
+    f = ball(f, 640, 360, 36)
+    candidates(f)                                  # warm-up
+    t = time.perf_counter()
+    c = candidates(f)
+    ms = 1000 * (time.perf_counter() - t)
+    assert ms < 60, f"{ms:.0f} ms"
+    assert any(abs(k.cx - 640) < 3 and abs(k.cy - 360) < 3 for k in c)

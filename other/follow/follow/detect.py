@@ -33,6 +33,8 @@ MIN_FILL = 0.75               # ... and area / enclosing circle area
 HOUGH_MIN_D = 16              # px: from this size the circle finder judges and measures the ball
 PERFECTNESS = 0.9             # HoughCircles ALT param2: how perfect a circle must be (0..1)
 BLUR_PX = 1.0                 # the blur halo makes small blobs look ~1 px wider
+MAX_CHECK = 12                # blobs given the full check per search, most promising first (a
+                              # cluttered room gave ~180 blobs and 200 ms frames without a limit)
 MIN_CONTRAST = 20             # grey levels darker than the surrounding ring
 DARKER_BY = 40                # a pixel must be this much darker than its neighbourhood mean
 OPEN_PX = (5, 9, 15, 25)      # clean-ups at several sizes: a ball survives any smaller than itself,
@@ -92,15 +94,40 @@ def _circles(blur, cx, cy, r):
 
 
 def _contrast(blur, cx, cy, d):
-    """How much darker the disc is than the ring just outside it (0 if unmeasurable)."""
-    inside, ring = np.zeros(blur.shape, np.uint8), np.zeros(blur.shape, np.uint8)
-    c, rr = (int(round(cx)), int(round(cy))), d / 2
+    """How much darker the disc is than the ring just outside it (0 if unmeasurable). Works on a
+    small patch around the circle: full-frame masks per blob were the main cost."""
+    rr = d / 2
+    R = int(rr * 1.6) + 4
+    x0, y0 = max(0, int(cx) - R), max(0, int(cy) - R)
+    patch = blur[y0:min(blur.shape[0], int(cy) + R + 1), x0:min(blur.shape[1], int(cx) + R + 1)]
+    if patch.size == 0:
+        return 0.0
+    c = (int(round(cx)) - x0, int(round(cy)) - y0)
+    inside, ring = np.zeros(patch.shape, np.uint8), np.zeros(patch.shape, np.uint8)
     cv2.circle(inside, c, max(1, int(rr * 0.8)), 255, -1)
     cv2.circle(ring, c, int(rr * 1.6) + 3, 255, -1)
     cv2.circle(ring, c, int(rr) + 2, 0, -1)
     if not inside.any() or not ring.any():
         return 0.0
-    return float(cv2.mean(blur, ring)[0] - cv2.mean(blur, inside)[0])
+    return float(cv2.mean(patch, ring)[0] - cv2.mean(patch, inside)[0])
+
+
+def _promising(blobs):
+    """Each blob once (it shows up in several clean-up masks), the MAX_CHECK most ball-shaped:
+    round and filling its enclosing circle (a ball ~0.9, a square 0.64, a 2:1 ellipse 0.5).
+    Shape, not contrast: dark clutter next to the ball lowers the ball's contrast."""
+    uniq = []
+    for b in blobs:
+        if all(np.hypot(b[1] - u[1], b[2] - u[2]) > 0.5 * max(b[3], u[3]) or abs(b[3] - u[3]) > 0.3 * max(b[3], u[3])
+               for u in uniq):
+            uniq.append(b)
+
+    def cheap(b):
+        c, cx, cy, r = b
+        area, per = cv2.contourArea(c), cv2.arcLength(c, True)
+        roundness = min(1.0, 4 * np.pi * area / (per * per)) if per > 0 else 0.0
+        return roundness * area / (np.pi * r * r)
+    return sorted(uniq, key=cheap, reverse=True)[:MAX_CHECK]
 
 
 def candidates(frame, roi=None):
@@ -118,7 +145,7 @@ def candidates(frame, roi=None):
     block = int(max(31, min(201, 2 * (MAX_D_FRAC * H) // 2 * 2 + 1)))
     dark = cv2.adaptiveThreshold(blur, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, block, DARKER_BY)
     out = []
-    for c, cx, cy, r in _blobs(dark, H):
+    for c, cx, cy, r in _promising(_blobs(dark, H)):
         if 2 * r >= HOUGH_MIN_D:
             found = [(x, y, d) for x, y, d in _circles(blur, cx, cy, r)
                      if 0 <= int(y) < dark.shape[0] and 0 <= int(x) < dark.shape[1] and dark[int(y), int(x)]

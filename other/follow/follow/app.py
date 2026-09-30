@@ -1,6 +1,7 @@
-"""Live: Mac webcam -> find the ball -> the drive command the robot would get. Nothing is sent.
+"""Live: Mac webcam -> find the target -> the drive command the robot would get. Nothing is sent.
 
-    uv run python -m follow            # camera 0; --camera N for another
+    uv run python -m follow            # the printed ArUco marker (DICT_4X4_50 id 0), camera 0
+    uv run python -m follow --target ball
 
 Keys: t = this size is the distance to keep, c = clear it, + / - = speed cap, q = quit.
 """
@@ -9,8 +10,10 @@ import time
 
 import cv2
 
+from .camera import LatestFrame
 from .control import Controller, Settings, format_cmd
 from .detect import Tracker
+from .marker import MarkerTracker
 
 GREEN, RED, YELLOW, GREY = (0, 220, 0), (0, 0, 255), (0, 220, 255), (160, 160, 160)
 
@@ -29,9 +32,9 @@ def annotate(frame, det, window, target, cmd, cap, fps):
     cv2.line(out, (W // 2, 0), (W // 2, H), GREY, 1)
     moving = cmd != (0, 0, 0)
     if target is None:
-        msg, col = "no target: hold the ball at the distance to keep and press t", YELLOW
+        msg, col = "no target size: hold it at the distance to keep and press t", YELLOW
     elif det is None:
-        msg, col = "STOP (ball lost)", RED
+        msg, col = "STOP (target lost)", RED
     else:
         ratio = det.d / target
         msg = f"size {det.d:.0f} / target {target:.0f} px ({ratio:.2f}x)"
@@ -48,9 +51,9 @@ def annotate(frame, det, window, target, cmd, cap, fps):
     return out
 
 
-def run(cam, show=True, keys=None, clock=None, settings=None):
+def run(cam, tracker=None, show=True, keys=None, clock=None, settings=None):
     """Main loop over any frame source with .read(); returns the per-frame log."""
-    tracker, ctrl = Tracker(), Controller(settings or Settings())
+    tracker, ctrl = tracker or MarkerTracker(), Controller(settings or Settings())
     log, i, t_prev, fps = [], 0, None, 0.0
     while True:
         ok, frame = cam.read()
@@ -88,6 +91,7 @@ def run(cam, show=True, keys=None, clock=None, settings=None):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--camera", type=int, default=0)
+    ap.add_argument("--target", choices=("marker", "ball"), default="marker")
     ap.add_argument("--width", type=int, default=1280)
     ap.add_argument("--height", type=int, default=720)
     a = ap.parse_args(argv)
@@ -97,7 +101,8 @@ def main(argv=None):
     if not cam.isOpened():
         raise SystemExit("couldn't open the camera: allow camera access for the terminal in "
                          "System Settings > Privacy & Security > Camera, then try again")
+    cam = LatestFrame(cam)               # always the newest frame: no queue building up behind
     try:
-        run(cam)
+        run(cam, MarkerTracker() if a.target == "marker" else Tracker())
     finally:
         cam.release()

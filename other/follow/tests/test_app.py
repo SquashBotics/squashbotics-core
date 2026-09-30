@@ -28,7 +28,8 @@ class FakeCam:
 def test_run_sets_the_target_then_backs_off_when_the_ball_comes_closer_then_stops():
     # keys: set the target once the ball is found (frame 6), nothing else
     keys = {6: ord("t")}
-    log = run(FakeCam(), show=False, keys=lambda i: keys.get(i, -1), clock=lambda i: i / 30)
+    from follow.detect import Tracker
+    log = run(FakeCam(), tracker=Tracker(), show=False, keys=lambda i: keys.get(i, -1), clock=lambda i: i / 30)
     cmds = [e["cmd"] for e in log]
     assert all(c == (0, 0, 0) for c in cmds[:6])                  # no target yet
     assert cmds[10] == (0, 0, 0)                                  # at the target size: hold
@@ -41,3 +42,16 @@ def test_annotate_draws_on_a_copy():
     f = scene(8)
     out = annotate(f, None, None, None, (0, 0, 0), 30, 12.0)
     assert out.shape == f.shape and (out != f).any() and not (f != scene(8)).any()
+
+
+def test_the_default_target_is_the_marker_and_it_backs_off_when_the_marker_comes_closer():
+    from test_marker import with_marker
+
+    class MarkerCam(FakeCam):
+        def __init__(self):
+            sizes = [100] * 8 + [100 + 60 * i / 10 for i in range(11)]
+            self.frames = [with_marker(int(s)) for s in sizes] + [scene(0)] * 12
+            self.i = 0
+    log = run(MarkerCam(), show=False, keys=lambda i: ord("t") if i == 4 else -1, clock=lambda i: i / 30)
+    cmds = [e["cmd"] for e in log]
+    assert cmds[6] == (0, 0, 0) and cmds[18][1] < 0 and cmds[-1] == (0, 0, 0)
