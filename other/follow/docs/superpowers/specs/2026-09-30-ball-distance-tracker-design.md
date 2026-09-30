@@ -1,8 +1,8 @@
 # Ball-distance tracker (follow project, part 1)
 
 The first piece of the "follow the ball" side project: find a squash ball held up by a person in
-both robot cameras, follow it, and measure how far away it is. Built and validated on the Mac
-against a recording first; later parts stream it live, move it to the Jetson, and drive the robot.
+both robot cameras, follow it, and measure how far away it is, **live**, on the Mac, from the
+Jetson's camera streams. Later parts move it onto the Jetson and drive the robot.
 
 ## The whole project (for context)
 
@@ -23,17 +23,25 @@ the user says so.**
   cameras, same spacing direction), scaled to the measured spacing, **52.5 cm** (tape; C's
   calibration said 52.3 cm). Camera 1 is the left camera, camera 0 the right; both face the
   robot's forward (the Teensy's `y`).
-- Expected precision: at 1 m the ball shifts ~190 px between the views, so 1 px of detection
-  error is ~0.5 cm at 1 m and ~4 cm at 2 m.
+- Live on the Mac from the Jetson's preview streams (see Inputs for the precision this gives).
 
-## Inputs
+## Inputs (live)
 
-- Development: a recorder take (cam0.mkv, cam1.mkv, per-camera timestamps) of the test below.
-- Later: the Jetson's live stream (not in this part).
+- The Jetson recorder's live preview streams, `http://192.168.55.1:8080/cam0` and `/cam1`
+  (multipart MJPEG over the USB cable), read on the Mac with OpenCV. No Jetson code changes;
+  the recorder service is started with `--preview-fps 30` (was 10). Preview frames are 640x400,
+  2/3 of the sensor's 960x600, so the calibration's intrinsics are scaled by 2/3.
+- Each stream delivers its newest frame independently, so the two views can be up to ~1/30 s
+  apart. For a ball held and moved slowly that is millimetres; it would matter for a thrown ball.
+- Precision at 640x400: ~128 px of stereo shift at 1 m, so 1 px is ~0.8 cm at 1 m and ~6 cm at
+  2 m; the ball is ~5 px across at 2 m.
+- If full resolution or paired frames are needed later: a small paired-frame endpoint on the
+  recorder (a separate change).
 
-**Test footage (the user, ~2 min):** tape marks on the floor at 0.5, 1.0, 1.5 and 2.0 m from the
-cameras; the ball held at chest height over each mark for ~5 s (ground truth), then waved around
-slowly for ~20 s.
+**Live scorecard (the user):** tape marks on the floor at 0.5, 1.0, 1.5 and 2.0 m from the
+cameras. Standing at a mark with the ball held at chest height, the user presses that mark's key
+in the viewer (1 = 0.5 m, 2 = 1.0 m, 3 = 1.5 m, 4 = 2.0 m); the tracker logs its readings for the
+next 3 s against that mark and shows the error on screen.
 
 ## Detection (per camera, OpenCV)
 
@@ -55,11 +63,10 @@ these), and a size-based distance as a cross-check.
 
 ## Outputs
 
-- A viewer: both images with the ball circled and the distance printed; runs on a take (and later
-  live).
-- A per-frame log (`distance.csv`: frame, time, found, distance, angles, size-based distance).
-- A scorecard against the tape marks: for each mark, the median measured distance and its error;
-  the share of frames where the ball was found.
+- A live viewer: both images with the ball circled, the distance, angles and frame rate printed.
+- A per-frame log (`distance.csv`: time, found, distance, angles, size-based distance).
+- The live scorecard: for each mark pressed, the median measured distance and its error; the
+  share of frames where the ball was found. Printed on exit and saved.
 
 ## Code
 
@@ -68,7 +75,8 @@ tracking project as a path dependency:
 - `follow/geometry.py`: the camera pair (from cameras.json + measured spacing), triangulation to
   distance and angles.
 - `follow/detect.py`: blob candidates and the acquire/follow tracker.
-- `follow/run.py`: runs over a take, writes `distance.csv`, draws the viewer, scores the marks.
+- `follow/stream.py`: reads the two MJPEG streams, newest frame each, reconnecting if a stream drops.
+- `follow/run.py`: the live loop: stream -> tracker -> viewer, log and scorecard.
 
 ## Testing
 
@@ -77,9 +85,11 @@ tracking project as a path dependency:
   2 m; a dark distractor of the wrong size or failing the stereo check is not chosen; tracking
   recovers after the ball is hidden for 20 frames.
 - Geometry: triangulation round trip with the real cameras; scaling to 52.5 cm.
-- Real: the scorecard on the test take; acceptance is the user watching the viewer.
+- Stream: a local test server serving a synthetic MJPEG; frames arrive, a dropped connection
+  reconnects.
+- Real: the live scorecard at the tape marks; acceptance is the user watching the viewer.
 
 ## Out of scope (later parts)
 
-Live streaming, running on the Jetson, the wireless link, the ESP32/Teensy changes, and any
+Running on the Jetson, the wireless link, the ESP32/Teensy changes, and any
 motor commands.
