@@ -1,95 +1,74 @@
-# Ball-distance tracker (follow project, part 1)
+# Ball follower, part 1: see the ball, decide the move (Mac webcam)
 
-The first piece of the "follow the ball" side project: find a squash ball held up by a person in
-both robot cameras, follow it, and measure how far away it is, **live**, on the Mac, from the
-Jetson's camera streams. Later parts move it onto the Jetson and drive the robot.
+The "follow the ball" side project: a person holds up a squash ball and the robot keeps its
+distance and keeps facing it. Part 1 runs on the Mac with its own webcam: it finds the ball,
+decides the drive command the robot *would* get, and shows it. **Nothing is sent and nothing
+moves.** Later parts move this onto the Jetson's camera and send the command to the ESP32
+("SRB-1" Wi-Fi) -> Teensy -> motors, only when the user says so.
 
-## The whole project (for context)
+## Decisions (from the user)
 
-A person holds a squash ball up; the robot keeps a fixed distance to it (default 1.0 m), backing
-off when it comes closer and following when it moves away, and turns (with some sideways sliding)
-to keep facing it. Cameras (on the Jetson) find the ball and measure its distance; the Jetson
-sends drive commands wirelessly to the ESP32 ("SRB-1" access point), which passes them to the
-Teensy and the motors. Speed capped at 30% at first. Planned later: the Jetson joins SRB-1; the
-ESP32 may be reflashed with a compact UDP protocol and an arm/disarm switch. **Nothing moves until
-the user says so.**
+- A squash ball, held up by a person and moved slowly.
+- Basic OpenCV, one camera, no stereo and no metres: **if the ball looks small, go toward it;
+  if it looks big, back off; if it is off to one side, turn toward it.** (Apparent size is
+  inversely proportional to distance, so this holds a distance without computing it.)
+- Moves allowed: forward/back, turning, and some sideways sliding: whatever keeps it facing the
+  ball best. Cameras face the robot's forward (the Teensy's `y`).
+- Speed capped at 30% at first.
 
-## Decisions
+## Detection (OpenCV)
 
-- Ball: a squash ball, held up by a person and moved slowly.
-- Method: basic OpenCV (no neural network): dark round blobs, stereo distance.
-- Cameras: the same rigid two-camera mount as on the court. Its camera-to-camera geometry is
-  taken from the segment C court calibration (B and C agree: 1.69 deg vs 1.83 deg between the
-  cameras, same spacing direction), scaled to the measured spacing, **52.5 cm** (tape; C's
-  calibration said 52.3 cm). Camera 1 is the left camera, camera 0 the right; both face the
-  robot's forward (the Teensy's `y`).
-- Live on the Mac from the Jetson's preview streams (see Inputs for the precision this gives).
+- Frames from the Mac webcam (`cv2.VideoCapture(0)`).
+- **Acquire:** threshold dark regions (adaptive, so lighting changes matter less), clean up with a
+  small morphological open, keep contours that are round (circularity >= 0.7), filled (solidity
+  >= 0.85) and within a plausible size range (6 px up to 1/3 of the frame height). The best
+  candidate is the roundest with the strongest dark contrast to its surroundings.
+- **Follow:** once found, search only a window around the last position (3x the ball's size, at
+  least 80 px), preferring the candidate nearest the prediction and of similar size (within
+  ±35%). If nothing is found for 10 frames, go back to acquiring over the whole frame.
+- Output per frame: found, centre (x, y), apparent diameter (px, from the enclosing circle),
+  smoothed over the last 5 detections (median of the diameter, mean of the centre).
 
-## Inputs (live)
+## Control (what it would send)
 
-- The Jetson recorder's live preview streams, `http://192.168.55.1:8080/cam0` and `/cam1`
-  (multipart MJPEG over the USB cable), read on the Mac with OpenCV. No Jetson code changes;
-  the recorder service is started with `--preview-fps 30` (was 10). Preview frames are 640x400,
-  2/3 of the sensor's 960x600, so the calibration's intrinsics are scaled by 2/3.
-- Each stream delivers its newest frame independently, so the two views can be up to ~1/30 s
-  apart. For a ball held and moved slowly that is millimetres; it would matter for a thrown ball.
-- Precision at 640x400: ~128 px of stereo shift at 1 m, so 1 px is ~0.8 cm at 1 m and ~6 cm at
-  2 m; the ball is ~5 px across at 2 m.
-- If full resolution or paired frames are needed later: a small paired-frame endpoint on the
-  recorder (a separate change).
+- **Target size:** hold the ball at the distance to keep and press `t`: its smoothed diameter
+  becomes the target. Until then, no command is produced.
+- **Forward/back (`y`):** error = log(target / diameter) (symmetric for too close / too far);
+  within a dead zone of ±8% of the target: 0; otherwise `y = clamp(K_Y * error)`.
+- **Turning (`r`) and sliding (`x`):** horizontal offset of the ball from the image centre, as a
+  fraction of half the width; dead zone ±5%; `r = clamp(K_R * offset)` and `x = clamp(K_X *
+  offset)` with K_X = 0.3 K_R (turning does most of it, sliding helps).
+- Each of x, y, r is clamped to the speed cap (30 of the Teensy's -100..100) and sent as the
+  existing firmware command `V x y r`.
+- **Stop:** ball lost for more than 0.3 s (the Teensy's own watchdog time) -> `V 0 0 0`.
+- Gains K_Y, K_R, cap and dead zones are settings (constants at the top of the file, and keys to
+  nudge them live: `+`/`-` for the speed cap).
 
-**Live scorecard (the user):** tape marks on the floor at 0.5, 1.0, 1.5 and 2.0 m from the
-cameras. Standing at a mark with the ball held at chest height, the user presses that mark's key
-in the viewer (1 = 0.5 m, 2 = 1.0 m, 3 = 1.5 m, 4 = 2.0 m); the tracker logs its readings for the
-next 3 s against that mark and shows the error on screen.
+## Viewer
 
-## Detection (per camera, OpenCV)
-
-- **Acquire:** threshold dark regions (adaptive, so lighting changes don't matter), keep blobs
-  that are round (circularity) and filled, then keep the camera pair whose two blobs agree in
-  stereo (vertical mismatch after undistortion within a few px) and whose apparent size fits a
-  40 mm ball at the distance they triangulate to.
-- **Follow:** each frame, search only a window around the last position in each camera (sized
-  from the ball's speed); a candidate must pass the same size and stereo checks.
-- **Lost:** no valid pair for 10 frames: back to acquisition over the whole frame.
-
-## Distance
-
-Undistort both detections with the real lens models and triangulate with the fixed camera-pair
-geometry: the tracking project's `balltrack.camera` and `balltrack.stereo` code, used as a library
-(not copied). Report: distance from the midpoint between the cameras (m), the ball's horizontal
-and vertical angle from the cameras' forward direction (deg; the steering in later parts uses
-these), and a size-based distance as a cross-check.
-
-## Outputs
-
-- A live viewer: both images with the ball circled, the distance, angles and frame rate printed.
-- A per-frame log (`distance.csv`: time, found, distance, angles, size-based distance).
-- The live scorecard: for each mark pressed, the median measured distance and its error; the
-  share of frames where the ball was found. Printed on exit and saved.
+Live window: the frame with the ball circled, the search window, the size vs target (a bar), the
+command `V x y r` it would send, and a large STOP when the ball is lost or no target is set.
+Keys: `t` set target, `c` clear target, `+`/`-` speed cap, `q` quit.
 
 ## Code
 
-`other/follow/` in the squashbotics-core repo, its own small Python project (uv), with the
-tracking project as a path dependency:
-- `follow/geometry.py`: the camera pair (from cameras.json + measured spacing), triangulation to
-  distance and angles.
-- `follow/detect.py`: blob candidates and the acquire/follow tracker.
-- `follow/stream.py`: reads the two MJPEG streams, newest frame each, reconnecting if a stream drops.
-- `follow/run.py`: the live loop: stream -> tracker -> viewer, log and scorecard.
+`other/follow/`, its own small uv project (opencv-python, numpy; both already in the local uv
+cache):
+- `follow/detect.py`: candidates and the acquire/follow tracker, with smoothing.
+- `follow/control.py`: target size and offset -> `V x y r` (a pure function plus a small state
+  for the target and the lost timer).
+- `follow/app.py`: webcam loop, viewer and keys (`python -m follow`).
 
 ## Testing
 
-- Synthetic: a dark ball rendered into both views of the real calibration at known distances
-  (0.5–2.5 m) on a cluttered background: found within 1 px, distance within 1% at 1 m and 3% at
-  2 m; a dark distractor of the wrong size or failing the stereo check is not chosen; tracking
-  recovers after the ball is hidden for 20 frames.
-- Geometry: triangulation round trip with the real cameras; scaling to 52.5 cm.
-- Stream: a local test server serving a synthetic MJPEG; frames arrive, a dropped connection
-  reconnects.
-- Real: the live scorecard at the tape marks; acceptance is the user watching the viewer.
+- `detect`: a dark ball drawn on a cluttered synthetic frame at several sizes is found with its
+  diameter within 10%; a dark square and a dark ellipse of the same size are not chosen; after the
+  ball is hidden for 20 frames it is re-acquired; in follow mode a second, distant ball is ignored.
+- `control`: at the target size and centred -> `V 0 0 0`; smaller -> positive y (toward), bigger
+  -> negative y; ball right of centre -> positive r and x; everything clamped to the cap; lost for
+  > 0.3 s -> zeros; no target -> zeros.
+- Real: the user holds the ball in front of the Mac and checks the command's sign and size by eye.
 
 ## Out of scope (later parts)
 
-Running on the Jetson, the wireless link, the ESP32/Teensy changes, and any
-motor commands.
+The Jetson camera, the wireless link, ESP32/Teensy changes, and any motor movement.
