@@ -1,0 +1,16 @@
+[project]
+name = "follow"
+version = "0.1.0"
+description = "Ball follower: find a held squash ball, decide the robot's drive command"
+requires-python = ">=3.12"
+dependencies = ["numpy>=2.0", "opencv-python>=4.10"]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["follow"]

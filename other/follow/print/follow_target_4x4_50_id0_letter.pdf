@@ -1,0 +1,63 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>
+endobj
+4 0 obj
+<< /Length 1309 >>
+stream
+0 g
+71.700 641.700 78.600 78.600 re f
+149.700 641.700 78.600 78.600 re f
+227.700 641.700 78.600 78.600 re f
+305.700 641.700 78.600 78.600 re f
+383.700 641.700 78.600 78.600 re f
+461.700 641.700 78.600 78.600 re f
+71.700 563.700 78.600 78.600 re f
+227.700 563.700 78.600 78.600 re f
+461.700 563.700 78.600 78.600 re f
+71.700 485.700 78.600 78.600 re f
+149.700 485.700 78.600 78.600 re f
+305.700 485.700 78.600 78.600 re f
+461.700 485.700 78.600 78.600 re f
+71.700 407.700 78.600 78.600 re f
+149.700 407.700 78.600 78.600 re f
+227.700 407.700 78.600 78.600 re f
+461.700 407.700 78.600 78.600 re f
+71.700 329.700 78.600 78.600 re f
+149.700 329.700 78.600 78.600 re f
+227.700 329.700 78.600 78.600 re f
+383.700 329.700 78.600 78.600 re f
+461.700 329.700 78.600 78.600 re f
+71.700 251.700 78.600 78.600 re f
+149.700 251.700 78.600 78.600 re f
+227.700 251.700 78.600 78.600 re f
+305.700 251.700 78.600 78.600 re f
+383.700 251.700 78.600 78.600 re f
+461.700 251.700 78.600 78.600 re f
+BT /F1 14 Tf 72.0 212.0 Td (SRB follow target: ArUco DICT_4X4_50, id 0) Tj ET
+BT /F1 11 Tf 72.0 190.0 Td (Print at 100% / Actual size \(no fit-to-page\). The black square must measure 6.5 in \(165 mm\).) Tj ET
+BT /F1 11 Tf 72.0 171.0 Td (Keep the white border around it. Mount it flat, e.g. on cardboard; avoid glossy paper.) Tj ET
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000241 00000 n 
+0000001602 00000 n 
+trailer
+<< /Size 6 /Root 1 0 R >>
+startxref
+1672
+%%EOF

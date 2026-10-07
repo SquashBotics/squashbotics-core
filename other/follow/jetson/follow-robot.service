@@ -1,0 +1,18 @@
+[Unit]
+Description=SRB follow: Jetson camera -> ArUco marker -> ESP32 (SRB-1 Wi-Fi) -> Teensy -> motors. Starts DISARMED; control page on :8090
+After=zed-stream.service network.target
+Wants=zed-stream.service
+
+[Service]
+User=nvidia
+Environment=PYTHONPATH=/home/nvidia/follow/lib:/home/nvidia/follow
+Environment=PYTHONUNBUFFERED=1
+ExecStartPre=+/usr/bin/nmcli con up SRB-1
+ExecStart=/usr/bin/python3 -m follow.robot
+ExecStopPost=+/bin/sh -c "/usr/bin/nmcli con up CA-Guest || true"
+KillSignal=SIGINT
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
