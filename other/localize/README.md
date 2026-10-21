@@ -35,6 +35,24 @@ On a new court:
 3. **`survey`** those takes: it measures where this court's lines are really painted (next section).
 4. **`calib-rig --court`** and **`track --court`** again.
 
+From robot code, use the same tracker the CLI uses:
+
+```python
+from courtloc.track import Tracker
+from courtloc.cli import load_rig, load_court
+from courtloc import evidence
+from courtloc.camera import Lens, load_factory_conf
+
+lens0 = Lens(*load_factory_conf("tracking/calib/SN307897933.conf"))   # cam0 on the Oct 16 rig
+lens1 = Lens(*load_factory_conf("tracking/calib/SN305972320.conf"))
+rig, nominal = load_rig("rig.json")
+masks = [evidence.vignette_mask(first_frames_cam0), evidence.vignette_mask(first_frames_cam1)]
+trk = Tracker([lens0, lens1], rig, masks, nominal, court=load_court("court.json"))
+rec = trk.step(pair_index, t_seconds, [img0, img1])   # BGR 960x600 from each camera
+if rec.ok:
+    x, y, z = rec.xyz; heading = rec.yaw                # else rec.flags says why
+```
+
 `poses.csv` has one row per frame pair:
 
 - `x y z`: rig midpoint between the two cameras, in metres.

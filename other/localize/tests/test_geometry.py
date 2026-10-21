@@ -4,6 +4,7 @@ import numpy as np
 from courtloc import court
 from courtloc.camera import rodrigues, rotvec
 from courtloc.pose import center, from_center_ypr, mirror, perturb, ypr
+from courtloc.survey import fill_from_mirror
 from courtloc.take import pair_frames
 from synth import lenses
 
@@ -69,3 +70,17 @@ def test_frames_pair_by_timestamp_with_drops():
     assert len(pairs) == 97
     assert all(abs(t1[j] - t0[i]) < 1e6 for i, j in pairs)
     assert 5 not in pairs[:, 0] and 50 not in pairs[:, 0]
+
+
+def test_unsurveyed_lines_borrow_their_mirror_partners_offset():
+    crt = fill_from_mirror(court.Court({"box_right_inner": -0.036, "box_right_back": 0.051,
+                                        "service": 0.024}))
+    # The left box inner line moves toward the half line too: +X where the right one went -X.
+    assert crt.offsets["box_left_inner"] == 0.036
+    assert crt.offsets["box_left_back"] == 0.051
+    assert crt.mirrored == {"box_left_inner": "box_right_inner", "box_left_back": "box_right_back"}
+    assert "side_out_left" not in crt.offsets          # neither side surveyed: stays regulation
+    a, _ = crt.lines["box_left_inner"]
+    b, _ = crt.lines["box_right_inner"]
+    assert np.isclose(a[0] + b[0], court.WIDTH)          # still mirror images of each other
+    assert court.Court.from_dict(crt.to_dict()).mirrored == crt.mirrored

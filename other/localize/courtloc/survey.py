@@ -105,7 +105,20 @@ def survey(frames, rig, rounds=12, floor=None, log=print, min_samples=MIN_SAMPLE
             + ", ".join(f"{nm} {v * 100:+.1f}" for nm, v in crt.offsets.items()))
         if change < 2e-4:
             break
-    return crt, {nm: int(c) for nm, c in zip(names, counts)}, hist
+    return fill_from_mirror(crt), {nm: int(c) for nm, c in zip(names, counts)}, hist
+
+
+def fill_from_mirror(crt):
+    """Give each unsurveyed line its mirror partner's offset (mirrored), if the partner was
+    surveyed. Courts are painted to one convention on both sides: on 2026-10-16 the right
+    service box came out about 5 cm off regulation, and leaving the barely-seen left box at
+    regulation biased poses that leaned on it by up to 14 cm."""
+    offs, mirrored = dict(crt.offsets), dict(crt.mirrored)
+    for name, (partner, sign) in courtmod.MIRROR_PARTNER.items():
+        if name not in offs and partner in crt.offsets and partner not in crt.mirrored:
+            offs[name] = sign * crt.offsets[partner]
+            mirrored[name] = partner
+    return courtmod.Court(offs, mirrored)
 
 
 def pick_frames(rows, n):

@@ -70,8 +70,9 @@ class Court:
     """The court's lines: regulation positions plus per-line offsets (m, along each line's
     `across` direction) from a survey of a particular court. Regulation if no offsets."""
 
-    def __init__(self, offsets=None):
+    def __init__(self, offsets=None, mirrored=None):
         self.offsets = {n: float(v) for n, v in (offsets or {}).items()}
+        self.mirrored = dict(mirrored or {})     # line -> partner its offset was copied from
         unknown = set(self.offsets) - set(NAMES)
         if unknown:
             raise ValueError(f"unknown lines: {sorted(unknown)}")
@@ -95,11 +96,23 @@ class Court:
         return self._cache[step]
 
     def to_dict(self):
-        return {"offsets_m": self.offsets}
+        d = {"offsets_m": self.offsets}
+        if self.mirrored:
+            d["mirrored_from"] = self.mirrored
+        return d
 
     @classmethod
     def from_dict(cls, d):
-        return cls(d.get("offsets_m"))
+        return cls(d.get("offsets_m"), d.get("mirrored_from"))
+
+
+# Lines that swap under the court's left-right mirror, with the sign their offsets swap with
+# (offsets run along `across`: +X for the box inner lines, so mirroring flips them).
+MIRROR_PARTNER = {
+    "box_left_inner": ("box_right_inner", -1), "box_right_inner": ("box_left_inner", -1),
+    "box_left_back": ("box_right_back", 1), "box_right_back": ("box_left_back", 1),
+    "side_out_left": ("side_out_right", 1), "side_out_right": ("side_out_left", 1),
+}
 
 
 REGULATION = Court()

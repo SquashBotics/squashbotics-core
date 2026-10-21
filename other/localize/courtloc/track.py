@@ -60,7 +60,7 @@ class Record:
     samples: int = 0
     support: float = 0.0
     lines: dict = field(default_factory=dict)
-    mirror_ratio: float = np.nan
+    mirror_ratio: float = np.nan     # mirror cost / this cost when checked; inf: no competitor
     ms: float = 0.0
     R: np.ndarray = None             # camera-0 world -> camera pose of the fit
     t_vec: np.ndarray = None
@@ -170,6 +170,8 @@ class Tracker:
             hard = bool(flags)       # acquiring: no benefit of the doubt
         if not hard and (check_mirror or self.since_mirror >= self.g.mirror_every):
             _, mirror_ratio, same = mirror_check(views, self.rig, f, self.floor, self.court)
+            if same:
+                mirror_ratio = np.inf    # the mirror start came back here: no competing pose
             self.since_mirror = 0
             if not same and mirror_ratio < self.g.min_mirror_ratio:
                 flags.append("mirror_ambiguous")

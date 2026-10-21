@@ -33,7 +33,9 @@ def _row(r):
             "yaw": f(r.yaw, 3), "pitch": f(r.pitch, 3), "roll": f(r.roll, 3),
             "sx": f(r.sigma[0]), "sy": f(r.sigma[1]), "sz": f(r.sigma[2]),
             "rms_px": f(r.rms_px, 3), "inliers": r.inliers, "samples": r.samples,
-            "support": f(r.support, 3), "mirror_ratio": f(r.mirror_ratio, 2), "ms": f(r.ms, 1),
+            "support": f(r.support, 3),
+            "mirror_ratio": "inf" if np.isposinf(r.mirror_ratio) else f(r.mirror_ratio, 2),
+            "ms": f(r.ms, 1),
             "lines": " ".join(f"{k}:{v}" for k, v in sorted(r.lines.items()))}
 
 
@@ -97,7 +99,27 @@ def summarize(recs):
             "jitter_m_xyz": jit,
             "track_ms_median": float(np.median(ms)) if len(ms) else None,
             "track_ms_p95": float(np.percentile(ms, 95)) if len(ms) else None,
-            **_mirror_stats(recs)}
+            **_mirror_stats(recs),
+            "flagged_stretches": _stretches(recs)}
+
+
+def _stretches(recs, top=15):
+    """The longest runs of consecutive flagged frames: when, how long, and the usual reasons."""
+    runs, cur = [], []
+    for r in recs + [None]:
+        if r is not None and not r.ok:
+            cur.append(r)
+        elif cur:
+            runs.append(cur)
+            cur = []
+    runs.sort(key=len, reverse=True)
+    out = []
+    for run in runs[:top]:
+        c = Counter(f for r in run for f in r.flags)
+        out.append({"from_s": round(run[0].t, 3), "to_s": round(run[-1].t, 3),
+                    "frames": len(run), "pairs": [run[0].pair, run[-1].pair],
+                    "flags": {k: v for k, v in c.most_common(4)}})
+    return sorted(out, key=lambda d: d["from_s"])
 
 
 def _mirror_stats(recs):
