@@ -1,0 +1,179 @@
+"""`python -m courtloc <command> <take_dir>`.
+
+  calib-rig  stereo extrinsics + nominal height/tilt from court-line fits -> rig.json
+  track      pose for every frame pair -> poses.csv, summary.json (and overlay.mp4 with --video)
+  survey     where this court's lines really are, from tracked takes -> court.json
+
+Typical first session on a court: calib-rig on a still take with floor lines in view, track,
+survey over the tracked takes, then track again with --court.
+
+A take directory holds cam0.mkv, cam1.mkv, cam{0,1}_timestamps.csv and info.json, as recorded.
+"""
+import argparse
+import csv
+import json
+import sys
+from collections import Counter
+from pathlib import Path
+
+import numpy as np
+
+from .pose import Rig
+
+FIELDS = ["pair", "t", "ok", "mode", "flags", "x", "y", "z", "yaw", "pitch", "roll",
+          "sx", "sy", "sz", "rms_px", "inliers", "samples", "support", "mirror_ratio", "ms",
+          "lines"]
+
+
+def _row(r):
+    f = lambda v, n=4: "" if v is None or not np.isfinite(v) else f"{v:.{n}f}"
+    return {"pair": r.pair, "t": f(r.t), "ok": int(r.ok), "mode": r.mode,
+            "flags": ";".join(r.flags), "x": f(r.xyz[0]), "y": f(r.xyz[1]), "z": f(r.xyz[2]),
+            "yaw": f(r.yaw, 3), "pitch": f(r.pitch, 3), "roll": f(r.roll, 3),
+            "sx": f(r.sigma[0]), "sy": f(r.sigma[1]), "sz": f(r.sigma[2]),
+            "rms_px": f(r.rms_px, 3), "inliers": r.inliers, "samples": r.samples,
+            "support": f(r.support, 3), "mirror_ratio": f(r.mirror_ratio, 2), "ms": f(r.ms, 1),
+            "lines": " ".join(f"{k}:{v}" for k, v in sorted(r.lines.items()))}
+
+
+def load_rig(path):
+    d = json.loads(Path(path).read_text())
+    return Rig.from_dict(d["rig"]), d.get("nominal", {})
+
+
+def load_court(path):
+    from .court import Court
+    return Court.from_dict(json.loads(Path(path).read_text()))
+
+
+def _survey(a):
+    from . import evidence
+    from .calib import masks_for
+    from .fit import View
+    from .survey import pick_frames, seed_pose, survey
+    from .take import CALIB_DIR, Take
+    rig, nominal = load_rig(a.rig)
+    floor = dict(nominal, sigma_h=0.015, sigma_deg=1.0) if "height" in nominal else None
+    frames = []
+    for path in a.take:
+        take = Take(path, a.calib_dir or CALIB_DIR)
+        with open(take.dir / "localize" / "poses.csv", newline="") as fh:
+            rows = {int(r["pair"]): r for r in pick_frames(list(csv.DictReader(fh)), a.frames)}
+        masks = masks_for(take)
+        lenses = [take.lens(0), take.lens(1)]
+        for p, a0, a1 in take.frames(0, max(rows) + 1):
+            if p in rows:
+                views = [View(l, evidence.line_evidence(im), m)
+                         for l, im, m in zip(lenses, (a0, a1), masks)]
+                frames.append((views, *seed_pose(rows[p], rig)))
+        print(f"{take.name}: {len(rows)} frames", file=sys.stderr)
+    crt, counts, hist = survey(frames, rig, floor=floor,
+                               log=lambda s: print(s, file=sys.stderr))
+    doc = {"takes": [Path(p).name for p in a.take], "frames": len(frames), **crt.to_dict(),
+           "samples": counts}
+    Path(a.out).write_text(json.dumps(doc, indent=1))
+    print(json.dumps(doc, indent=1))
+    return 0
+
+
+def summarize(recs):
+    ok = [r for r in recs if r.ok]
+    flags = Counter(f for r in recs for f in r.flags)
+    xyz = np.array([r.xyz for r in ok]) if ok else np.zeros((0, 3))
+    # Jitter: frame-to-frame position change, with motion taken out by a 2nd difference
+    # (x[k+1] - 2 x[k] + x[k-1]), /sqrt(6) for white noise. Only consecutive good pairs.
+    pairs = np.array([r.pair for r in ok])
+    jit = None
+    if len(ok) >= 3:
+        run = (np.diff(pairs[:-1]) == np.diff(pairs[1:])) & (np.diff(pairs[1:]) > 0)
+        d2 = xyz[2:] - 2 * xyz[1:-1] + xyz[:-2]
+        if run.any():
+            jit = (np.sqrt(np.mean(d2[run] ** 2, 0)) / np.sqrt(6)).tolist()
+    ms = np.array([r.ms for r in recs if r.mode == "track"])
+    return {"frames": len(recs), "ok": len(ok), "flagged": len(recs) - len(ok),
+            "flag_counts": dict(flags), "searches": sum(r.mode == "search" for r in recs),
+            "lost_events": sum(r.mode == "lost" for r in recs),
+            "jitter_m_xyz": jit,
+            "track_ms_median": float(np.median(ms)) if len(ms) else None,
+            "track_ms_p95": float(np.percentile(ms, 95)) if len(ms) else None,
+            "mirror_ratio_min": float(np.nanmin([r.mirror_ratio for r in recs]))
+            if any(np.isfinite(r.mirror_ratio) for r in recs) else None}
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="courtloc")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("calib-rig", help="stereo extrinsics from court-line fits -> rig.json")
+    s.add_argument("take")
+    s.add_argument("--out", help="default: <take>/localize/rig.json")
+    s.add_argument("--step", type=int, default=10, help="use every Nth pair")
+    s.add_argument("--court", help="court.json from survey (default: regulation lines)")
+    s = sub.add_parser("track", help="track the rig pose over a take")
+    s.add_argument("take")
+    s.add_argument("--rig", help="rig.json (default: <take>/localize/rig.json)")
+    s.add_argument("--out", help="output directory (default: <take>/localize)")
+    s.add_argument("--video", action="store_true", help="also write overlay.mp4")
+    s.add_argument("--court", help="court.json from survey (default: regulation lines)")
+    s.add_argument("--step", type=int, default=1,
+                   help="track every Nth pair (e.g. 4 for ~30 Hz from 120 Hz footage)")
+    s = sub.add_parser("survey", help="measure this court's line positions -> court.json")
+    s.add_argument("take", nargs="+", help="tracked takes (each needs localize/poses.csv)")
+    s.add_argument("--rig", required=True, help="rig.json")
+    s.add_argument("--out", required=True, help="court.json to write")
+    s.add_argument("--frames", type=int, default=40, help="frames per take")
+    for s in sub.choices.values():
+        s.add_argument("--start", type=int, default=0, help="first pair")
+        s.add_argument("--stop", type=int, help="pair to stop before")
+        s.add_argument("--calib-dir", help="dir of SN<serial>.conf (default: tracking/calib)")
+    a = p.parse_args(argv)
+
+    from .take import CALIB_DIR, Take
+    if a.cmd == "survey":
+        return _survey(a)
+    take = Take(a.take, a.calib_dir or CALIB_DIR)
+    out = Path(getattr(a, "out", None) or take.dir / "localize")
+    if a.cmd == "calib-rig":
+        from .calib import calibrate_rig
+        rig, nominal, stats = calibrate_rig(take, a.start, a.stop, a.step,
+                                            court=load_court(a.court) if a.court else None)
+        path = Path(a.out) if a.out else out / "rig.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"take": take.name, "serials": [take.serial(0), take.serial(1)],
+                                    "rig": rig.to_dict(), "nominal": nominal, "stats": stats},
+                                   indent=1))
+        print(json.dumps({"nominal": nominal, **stats}, indent=1))
+        print(f"wrote {path}")
+        return 0
+
+    from .calib import masks_for
+    from .track import Tracker
+    rig, nominal = load_rig(a.rig or out / "rig.json")
+    crt = load_court(a.court) if a.court else None
+    out.mkdir(parents=True, exist_ok=True)
+    lenses = [take.lens(0), take.lens(1)]
+    trk = Tracker(lenses, rig, masks_for(take), nominal, court=crt)
+    writer = None
+    if a.video:
+        import cv2
+        from .render import frame
+        writer = cv2.VideoWriter(str(out / "overlay.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), 30,
+                                 (1920, 600))
+    recs = []
+    with open(out / "poses.csv", "w", newline="") as fh:
+        w = csv.DictWriter(fh, FIELDS)
+        w.writeheader()
+        for pair, a0, a1 in take.frames(a.start, a.stop, a.step):
+            r = trk.step(pair, take.pair_time(pair), [a0, a1])
+            recs.append(r)
+            w.writerow(_row(r))
+            if writer is not None and (pair % (4 * a.step) == 0 or not r.ok):
+                writer.write(frame([a0, a1], lenses, rig, r, crt))
+            if pair % 500 == 0:
+                print(f"pair {pair}/{len(take.pairs)}: {'ok' if r.ok else r.flags} "
+                      f"X={r.xyz[0]:.2f} Z={r.xyz[2]:.2f} yaw={r.yaw:.1f}", file=sys.stderr)
+    if writer is not None:
+        writer.release()
+    summary = summarize(recs)
+    (out / "summary.json").write_text(json.dumps(summary, indent=1))
+    print(json.dumps(summary, indent=1))
+    return 0
