@@ -14,7 +14,7 @@ Yaw 0 faces the front wall and grows turning right (toward +X). `court.to_balltr
 cd other/localize
 uv sync
 uv run python -m courtloc calib-rig <still take>            # stereo extrinsics, camera height/tilt
-uv run python -m courtloc track <take>                      # poses.csv + summary.json
+uv run python -m courtloc track <take>                      # poses.csv, summary.json, trajectory.png
 uv run python -m courtloc survey <take> <take> --rig R --out court.json
 uv run python -m courtloc track <take> --court court.json --video
 uv run pytest
@@ -33,7 +33,8 @@ On a new court:
    happens when the cameras see only front-wall lines (see "Weak views" below).
 2. **`track`** the takes with regulation lines.
 3. **`survey`** those takes: it measures where this court's lines are really painted (next section).
-4. **`calib-rig --court`** and **`track --court`** again.
+4. **`calib-rig --court`** and **`track --court`** again. Keep the court's `rig.json` and
+   `court.json` under `config/<date or court>/`, as in `config/2026-10-16/`.
 
 From robot code, use the same tracker the CLI uses:
 
@@ -68,8 +69,8 @@ if rec.ok:
 1. **Line evidence (`evidence.py`).** For each pixel, how much darker it is than its neighbourhood
    in its darkest colour channel (a per-channel black top-hat, taking the maximum). Red, blue
    and black lines all score the same way. The lens's dark rim is masked out.
-2. **Fit (`fit.py`).** Project the court's lines with the current pose. At points about 7 px
-   apart along each projected line, look across the line for a stripe of evidence that runs
+2. **Fit (`fit.py`).** Project the court's lines with the current pose. At points about 9 px
+   apart along each projected line (at least 16 per visible line), look across the line for a stripe of evidence that runs
    *parallel to it* (the profile is averaged along the line, so blobs and wood grain don't
    count). The stripe's centre is the midpoint of its half-maximum crossings, so wide nearby
    lines aren't biased toward one edge. Then a robust Gauss-Newton step on the 6-DoF rig pose
@@ -134,21 +135,67 @@ a full search right away if lines are in view, otherwise every 12th frame.
 
 ## Results on the Oct 16 footage
 
-RESULTS_PLACEHOLDER
+There is no ground truth for these takes. The figures below are precision and consistency
+checks, not absolute accuracy. Calibration for this court is in `config/2026-10-16/`.
+
+**Still take `2026-10-16_17-56-57`** (robot parked behind the right service box, 1,354 pairs):
+
+- **Pass rate:** all 1,354 pairs pass. One global search, then tracking.
+- **Jitter:** 0.23 / 0.16 / 0.30 mm frame to frame (X / height / Z). Jitter here is the
+  frame-to-frame second difference ÷ √6.
+- **Rig calibration from the lines:**
+  - Baseline 0.521 m (as built: 0.525 m), consistent across frames to 0.6 mm.
+  - Relative rotation stable to 0.012°.
+  - Camera height 0.621 m (about 2 ft, as built).
+
+**Moving take `2026-10-16_17-59-02`** (2 min, 14,225 pairs; the robot shuttles across the court
+behind the short line and turns through 360°):
+
+| | |
+|---|---|
+| passed | **14,031 (98.6%)**; with regulation lines instead of the surveyed court: 12,078 (84.9%) |
+| flagged | 194, all between 10.5 s and 12.9 s, while the robot faces the right side wall from about 1 m with one floor line in view; reacquired the moment the back wall came into view. No flagged frame outside that stretch |
+| jitter, facing the front wall | 1.1 / 0.9 / 1.3 mm (7,567 frames) |
+| jitter, facing the glass back wall | 1.5 / 1.3 / 1.6 mm (6,173 frames) |
+| parked at the start, player moving in view | 0.7 / 0.4 / 0.3 mm frame to frame; a slow wander of ±4 mm |
+| camera height, all passing frames | 0.605–0.629 m (5–95%) |
+| fastest turn (110°/s, 12.9–13.2 s) | noise rises to about 2 cm about the trend, probably motion blur on the lines running toward the camera; a shorter exposure would help |
+| mirror check | 235 runs; the mirror was clearly worse every time |
+| speed | **25.8 ms per pair median (39 Hz)**, p95 39 ms, video decode excluded; a cold global search takes about 5 s |
+
+**This court's survey** (`config/2026-10-16/court.json`). Offsets from regulation, in cm, each
+along the line's own surface (up for wall lines; +X or +Z for floor lines):
+
+| line | service | tin | front out | side out L / R | back out (glass) | short | half | box R inner | box R back |
+|---|---|---|---|---|---|---|---|---|---|
+| offset | +2.4 | −2.1 | +0.3 | +2.2 / +1.1 | +5.6 | +1.3 | +0.1 | −3.6 | +5.1 |
+
+The right service box looks as if it was measured to the *inside* edges of its lines, which
+moves both line centres by about 5 cm. The left box was barely seen, so it borrows the right
+box's offsets, mirrored.
+
+Before the survey, the court's errors went into the pose instead. Facing the front wall, the
+camera read about 4 cm low. The rig baseline came out 0.508 m instead of 0.521 m. Before the left
+box borrowed its offsets, one stretch facing the back-left corner sat 14 cm off at 62% support
+while still passing.
 
 ## Weak views and what's left
 
-- **Facing a side wall from about a metre away**, only one floor line is visible and the pose can't
-  be determined. Those frames are flagged until a second line direction comes into view.
-- **Facing the front wall** with no floor lines near the robot, X depends on one side-out line,
-  and accuracy drops to the 1–2 cm level. Height and pitch then lean on the floor prior.
-- **The rig's nominal height** comes from `calib-rig` on the still take (about 0.62 m). Measuring it
-  with a tape would remove one assumption.
-- **The survey** solved the front-wall lines' spacing exactly in the synthetic test, but their
-  common height only to about 4 mm (it trades against camera height). With footage from more
-  places on the court, `back_out` and the left service box would get surveyed too (they had too
-  few measurements here).
-- **Speed:** about 28 ms per stereo pair on this 4-core Xeon container, in one Python thread
-  (line evidence about 3 ms per camera; the rest is the fit). A cold global search takes about
-  4–5 s. On the robot it should run off the control loop, with the robot holding still or
+- **Facing a side wall from about a metre away**, only one floor line is in view and the pose
+  can't be determined. Those frames are flagged until a second line direction appears; on the
+  Oct 16 take that was 1.6 s.
+- **Facing the front wall**, sideways position (X) rests on the side-out and box lines alone.
+  If none of them is matched, the frame is flagged `weak_geometry` rather than reported with a
+  made-up X. Height and pitch lean on the floor prior.
+- **Silent errors are still possible when the court model is wrong.** The worst seen was 14 cm at
+  62% support, on lines that weren't surveyed. Survey from footage that covers both service
+  boxes and the back wall. A periodic multi-seed check would catch the rest; it isn't built yet.
+- **Fast turns** (over about 100°/s) blur the lines and add about 2 cm of noise. Pairs are also up to
+  4 ms apart (the cameras aren't frame-locked), which matters at those rates too.
+- **Absolute accuracy** hasn't been measured. Park the robot on a few tape-measured marks (the T,
+  the box corners) for ground truth. Measuring the camera height with a tape would also remove an
+  assumption from the floor prior.
+- **Speed** was measured on a 4-core 2.1 GHz Xeon container in Python with OpenCV, decode
+  excluded, so the Jetson figure still needs measuring. A cold global search takes about 5 s;
+  on the robot it should run off the control loop, with the robot holding still or
   dead-reckoning meanwhile.

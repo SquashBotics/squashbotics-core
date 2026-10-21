@@ -1,0 +1,39 @@
+{
+ "takes": [
+  "2026-10-16_17-56-57",
+  "2026-10-16_17-59-02"
+ ],
+ "frames": 80,
+ "offsets_m": {
+  "front_out": 0.0029653952990917293,
+  "service": 0.02377033894635832,
+  "tin": -0.021100452353305245,
+  "side_out_left": 0.021771444307974088,
+  "side_out_right": 0.010663387154339874,
+  "back_out": 0.05587606682804042,
+  "short": 0.013007686410179995,
+  "half": 0.0008625796338577953,
+  "box_right_inner": -0.036234571632334615,
+  "box_right_back": 0.05082219677523271,
+  "box_left_inner": 0.036234571632334615,
+  "box_left_back": 0.05082219677523271
+ },
+ "samples": {
+  "front_out": 4351,
+  "service": 4301,
+  "tin": 4369,
+  "side_out_left": 2481,
+  "side_out_right": 1939,
+  "back_out": 1004,
+  "short": 7176,
+  "half": 2042,
+  "box_left_inner": 317,
+  "box_left_back": 18,
+  "box_right_inner": 1500,
+  "box_right_back": 2611
+ },
+ "mirrored_from": {
+  "box_left_inner": "box_right_inner",
+  "box_left_back": "box_right_back"
+ }
+}
