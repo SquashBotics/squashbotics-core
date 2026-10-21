@@ -1,7 +1,8 @@
 """`python -m courtloc <command> <take_dir>`.
 
   calib-rig  stereo extrinsics + nominal height/tilt from court-line fits -> rig.json
-  track      pose for every frame pair -> poses.csv, summary.json (and overlay.mp4 with --video)
+  track      pose for every frame pair -> poses.csv, summary.json, trajectory.png
+             (and overlay.mp4 with --video)
   survey     where this court's lines really are, from tracked takes -> court.json
 
 Typical first session on a court: calib-rig on a still take with floor lines in view, track,
@@ -96,8 +97,17 @@ def summarize(recs):
             "jitter_m_xyz": jit,
             "track_ms_median": float(np.median(ms)) if len(ms) else None,
             "track_ms_p95": float(np.percentile(ms, 95)) if len(ms) else None,
-            "mirror_ratio_min": float(np.nanmin([r.mirror_ratio for r in recs]))
-            if any(np.isfinite(r.mirror_ratio) for r in recs) else None}
+            **_mirror_stats(recs)}
+
+
+def _mirror_stats(recs):
+    """Mirror checks run, how many mirrors explained clearly less of the court (ratio inf), and
+    the closest finite cost ratio (mirror / chosen; >= 1.5 passes)."""
+    m = np.array([r.mirror_ratio for r in recs if not np.isnan(r.mirror_ratio)])
+    finite = m[np.isfinite(m)]
+    return {"mirror_checks": int(len(m)), "mirror_clearly_worse": int(np.sum(~np.isfinite(m))),
+            "mirror_min_ratio": float(finite.min()) if len(finite) else None,
+            "mirror_flagged": sum("mirror_ambiguous" in r.flags for r in recs)}
 
 
 def main(argv=None):
@@ -175,5 +185,7 @@ def main(argv=None):
         writer.release()
     summary = summarize(recs)
     (out / "summary.json").write_text(json.dumps(summary, indent=1))
+    from .render import trajectory
+    trajectory(recs, out / "trajectory.png")
     print(json.dumps(summary, indent=1))
     return 0

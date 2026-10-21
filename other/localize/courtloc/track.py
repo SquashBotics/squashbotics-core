@@ -7,6 +7,7 @@ searches the whole court every few frames, and any recovered pose must pass the 
 Every frame gets a record, good or not, so downstream code decides what to do with flagged ones.
 """
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -38,6 +39,7 @@ class Gates:
     min_mirror_ratio: float = 1.5    # mirror fit must cost this many times more, or be the same pose
     lost_after: int = 15             # consecutive hard failures before the pose is dropped
     search_every: int = 12           # while lost, a full-court search at most every N frames
+    search_every_in_view: int = 4    # ... or every N when lines are in view (a search is ~5 s)
     mirror_every: int = 60           # also run the mirror check every N tracked frames
 
 
@@ -96,6 +98,7 @@ def _extrapolate(a, b, t):
 class Tracker:
     def __init__(self, lenses, rig, masks, nominal=None, gates=None, court=None):
         self.lenses, self.rig, self.masks, self.court = lenses, rig, masks, court
+        self._pool = ThreadPoolExecutor(max_workers=len(lenses))
         self.nominal = nominal or {}
         self.g = gates or Gates()
         self.seed = None             # (R, t, time) of the last trusted fit; None when lost
@@ -111,8 +114,9 @@ class Tracker:
                               sigma_deg=self.g.floor_sigma_deg)
 
     def views(self, imgs):
-        return [View(l, evidence.line_evidence(im), m)
-                for l, im, m in zip(self.lenses, imgs, self.masks)]
+        # One thread per camera: OpenCV releases the GIL, so the two run side by side.
+        evs = list(self._pool.map(evidence.line_evidence, imgs))
+        return [View(l, ev, m) for l, ev, m in zip(self.lenses, evs, self.masks)]
 
     def predict(self, t):
         """Seed pose for time t: constant velocity over the last two trusted fits when they're
@@ -142,11 +146,11 @@ class Tracker:
                 f = fit_pose(views, self.rig, *self.last_seen[:2], SCHEDULE, floor=self.floor,
                              court=self.court)
             failed = f is None or self._flags(f, t, None)[1]
-            # Lines in view but the old pose doesn't explain them: worth searching right away.
-            # Nothing in view (a bare wall): search only every few frames.
+            # Lines in view but the old pose doesn't explain them: worth searching soon.
+            # Nothing in view (a bare wall): only every search_every frames.
             in_view = f is not None and f.ok and f.n_inliers >= self.g.min_inliers
-            if failed and (in_view or self.since_search is None
-                           or self.since_search >= self.g.search_every):
+            wait = self.g.search_every_in_view if in_view else self.g.search_every
+            if failed and (self.since_search is None or self.since_search >= wait):
                 mode = "search"
                 self.since_search = 0
                 kw = {"height": self.nominal.get("height", 0.61), "floor": self.floor,
@@ -158,7 +162,7 @@ class Tracker:
                 if f is not None:
                     f = fit_pose(views, self.rig, f.R, f.t, TRACK_SCHEDULE, floor=self.floor,
                                  court=self.court)
-            elif self.since_search is not None:
+            if mode != "search" and self.since_search is not None:
                 self.since_search += 1
             check_mirror = True
         flags, hard = self._flags(f, t, self.seed)

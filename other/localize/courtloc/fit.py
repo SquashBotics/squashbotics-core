@@ -21,22 +21,27 @@ from .pose import perturb
 
 STEP_M = 0.05             # model sample spacing along each line
 
-SPACING_PX = 7.0          # minimum gap between samples along a projected line
-ALONG_PX = 4              # profile averaged over +-ALONG_PX along the line (rejects blobs)
+SPACING_PX = 9.0          # gap between samples along a projected line ...
+MIN_PER_LINE = 16         # ... unless that leaves a line with fewer samples than this
+ALONG = (-4, -2, 0, 2, 4)  # px along the line the profile is averaged over (rejects blobs)
 MIN_PEAK = 10.0           # weakest evidence (grey levels) that counts as a stripe
 INLIER_PX = 2.5           # residual that counts as on the line in the final tally
 SCHEDULE = (24, 24, 16, 16, 10, 10, 6, 6, 4, 3)   # search half-widths per iteration (px), cold start
-TRACK_SCHEDULE = (8, 5, 3, 3)            # seeded from the previous frame's pose
-EXTRA_ITERS = 6           # more iterations at the last radius until the pose stops moving
-MARGIN_PX = 10            # profile reaches this far past the search radius (stripe centring)
+TRACK_SCHEDULE = (6, 3)                  # seeded from the previous frame's pose
+EXTRA_ITERS = 3           # more iterations at the last radius until the pose stops moving
+MARGIN_PX = 6             # profile reaches this far past the search radius (stripe centring)
 
 
 @dataclass
 class View:
-    """One camera's image for a fit: its lens, line evidence, and valid-pixel mask."""
+    """One camera's image for a fit: its lens, line evidence, and valid-pixel mask (the
+    evidence is zeroed outside the mask)."""
     lens: object
     evidence: np.ndarray
     mask: np.ndarray
+
+    def __post_init__(self):
+        self.evidence = self.evidence * (self.mask > 0)
 
 
 class _Model:
@@ -105,15 +110,19 @@ def _samples(view, R, t, m):
     good = ok2 & (nrm > 1e-6)
     idx, uv, tang, nrm = idx[good], uv[good], tang[good], nrm[good]
     tang /= nrm[:, None]
-    # Thin to ~SPACING_PX along each line: cumulative image arc length within each run.
-    keep = np.zeros(len(idx), bool)
-    step = np.r_[np.inf, np.linalg.norm(np.diff(uv, axis=0), axis=1)]
+    # Thin each visible run of a line to ~SPACING_PX in the image, but keep at least
+    # MIN_PER_LINE samples on it: short lines in the image (a side-out line far away) are often
+    # the only ones pinning the robot's sideways position.
     newrun = np.r_[True, (np.diff(idx) != 1) | (np.diff(m.ids[idx]) != 0)]
-    acc = 0.0
-    for k in range(len(idx)):
-        acc = SPACING_PX if newrun[k] else acc + step[k]
-        if acc >= SPACING_PX:
-            keep[k], acc = True, 0.0
+    seg = np.r_[0.0, np.linalg.norm(np.diff(uv, axis=0), axis=1)]
+    seg[newrun] = 0.0
+    run = np.cumsum(newrun) - 1
+    cum = np.cumsum(seg)
+    arc = cum - cum[np.flatnonzero(newrun)][run]
+    length = np.maximum.reduceat(arc, np.flatnonzero(newrun))
+    spacing = np.clip(length / MIN_PER_LINE, 3.0, SPACING_PX)[run]
+    q = np.floor(arc / spacing)
+    keep = newrun | (q != np.r_[-1.0, q[:-1]])
     normal = np.stack([-tang[keep, 1], tang[keep, 0]], 1)
     return idx[keep], uv[keep], normal
 
@@ -123,7 +132,7 @@ def _search(view, uv, normal, radius):
     within +-radius, NaN if none. The profile is averaged along the line so only stripes
     parallel to it count, and runs MARGIN_PX past the radius so wide stripes can be centred."""
     s = np.arange(-radius - MARGIN_PX, radius + MARGIN_PX + 1, dtype=np.float32)
-    a = np.arange(-ALONG_PX, ALONG_PX + 1, dtype=np.float32)
+    a = np.array(ALONG, dtype=np.float32)
     tang = np.stack([normal[:, 1], -normal[:, 0]], 1).astype(np.float32)
     n32 = normal.astype(np.float32)
     base = uv.astype(np.float32)[:, None, None, :]
@@ -133,9 +142,7 @@ def _search(view, uv, normal, radius):
     flat = pts.reshape(N, S * A, 2)
     prof = cv2.remap(view.evidence, flat[..., 0], flat[..., 1], cv2.INTER_LINEAR,
                      borderMode=cv2.BORDER_CONSTANT, borderValue=0)
-    m = cv2.remap(view.mask, flat[..., 0], flat[..., 1], cv2.INTER_NEAREST,
-                  borderMode=cv2.BORDER_CONSTANT, borderValue=0)
-    prof = (prof * m).reshape(N, S, A).mean(2)
+    prof = prof.reshape(N, S, A).mean(2)
     # Local maxima above MIN_PEAK (plateaus included); take the one nearest the prediction.
     c = prof[:, 1:-1]
     peak = (c >= prof[:, :-2]) & (c >= prof[:, 2:]) & (c >= MIN_PEAK)
@@ -225,7 +232,7 @@ def fit_pose(views, rig, R, t, schedule=SCHEDULE, prior=None, floor=None, court=
     eps = 1e-5
     schedule = tuple(schedule) + (schedule[-1],) * EXTRA_ITERS
     for it, radius in enumerate(schedule):
-        obs, _ = _observe(views, rig, R, t, radius, m)
+        obs, n_samples = _observe(views, rig, R, t, radius, m)
         r = _residuals(views, rig, R, t, obs, m)
         if len(r) < 12:
             return Fit(R, t, iters=it)
@@ -256,10 +263,12 @@ def fit_pose(views, rig, R, t, schedule=SCHEDULE, prior=None, floor=None, court=
         lam = 1e-3 * np.trace(A) / 6
         step = -np.linalg.solve(A + lam * np.eye(6), g)
         R, t = perturb(R, t, step)
-        small = np.linalg.norm(step[:3]) < 2e-5 and np.linalg.norm(step[3:]) < 2e-4
+        small = np.linalg.norm(step[:3]) < 5e-5 and np.linalg.norm(step[3:]) < 5e-4
         if small and it >= len(schedule) - EXTRA_ITERS - 1:
             break
-    return _evaluate(views, rig, R, t, it + 1, m)
+    # The last step was tiny: score the final pose against the last search's measurements
+    # (taken at the final radius) rather than searching the images again.
+    return _evaluate(views, rig, R, t, it + 1, m, (obs, n_samples) if radius <= 3 else None)
 
 
 def _pose_diff(R, t, R0, t0):
@@ -268,9 +277,10 @@ def _pose_diff(R, t, R0, t0):
     return np.r_[rotvec(dR), t - dR @ t0]
 
 
-def _evaluate(views, rig, R, t, iters, m):
-    """Final measurements at a small radius: inliers, rms, per-line support, covariance."""
-    obs, n_samples = _observe(views, rig, R, t, 3, m)
+def _evaluate(views, rig, R, t, iters, m, measured=None):
+    """Final measurements at a small radius: inliers, rms, per-line support, covariance.
+    measured: (obs, n_samples) already taken at radius 3 near this pose, to reuse."""
+    obs, n_samples = measured or _observe(views, rig, R, t, 3, m)
     r = _residuals(views, rig, R, t, obs, m)
     f = Fit(R, t, n_samples=n_samples, iters=iters)
     if len(r) == 0 or n_samples == 0:

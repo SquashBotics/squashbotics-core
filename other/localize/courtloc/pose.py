@@ -33,11 +33,12 @@ def ypr(R):
     right, down, f = R
     yaw = np.degrees(np.arctan2(f[0], -f[2]))
     pitch = np.degrees(np.arcsin(np.clip(f[1], -1, 1)))
-    r0 = np.cross(f, [0.0, 1.0, 0.0])
-    if np.linalg.norm(r0) < 1e-9:
+    # r0 = f x up, d0 = f x r0: the roll-free camera axes (written out; np.cross is slow here).
+    n = np.hypot(f[0], f[2])
+    if n < 1e-9:
         return yaw, pitch, 0.0
-    r0 /= np.linalg.norm(r0)
-    d0 = np.cross(f, r0)
+    r0 = np.array([-f[2], 0.0, f[0]]) / n
+    d0 = np.array([f[1] * r0[2], f[2] * r0[0] - f[0] * r0[2], -f[1] * r0[0]])
     roll = np.degrees(np.arctan2(-np.dot(right, d0), np.dot(right, r0)))
     return yaw, pitch, roll
 

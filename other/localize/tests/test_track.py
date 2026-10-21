@@ -2,7 +2,6 @@ import numpy as np
 import pytest
 
 from courtloc import court, evidence
-from courtloc.pose import center
 from courtloc.track import Gates, Tracker
 from synth import RIG, lenses, stereo
 
