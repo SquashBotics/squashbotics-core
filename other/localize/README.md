@@ -33,6 +33,7 @@ On a new court:
    happens when the cameras see only front-wall lines (see "Weak views" below).
 2. **`track`** the takes with regulation lines.
 3. **`survey`** those takes: it measures where this court's lines are really painted (next section).
+   Then survey the wall corners against that: `survey ... --base court.json --free corners`.
 4. **`calib-rig --court`** and **`track --court`** again. Keep the court's `rig.json` and
    `court.json` under `config/<date or court>/`, as in `config/2026-10-16/`.
 
@@ -87,21 +88,43 @@ if rec.ok:
    lines aren't biased toward one edge. Then a robust Gauss-Newton step on the 6-DoF rig pose
    shrinks the gaps between the projected lines and the stripes, using both cameras in one fit
    through the calibrated rig. The search window narrows from 24 px to 3 px over the iterations.
-3. **Floor prior.** The robot drives on a flat floor, so the cameras keep their height and tilt.
+3. **Wall corners, as a fallback.** The four vertical creases where two walls meet can be fitted
+   too, as brightness steps rather than stripes. At the glass back wall that's the white side
+   wall's edge against the view through the glass. Facing a wall, the lines painted on it all
+   run across the court, so they leave the robot's position along that wall free; the corners pin
+   it.
+   - **Only as a fallback.** Every frame is fitted with lines first, and corners are added only
+     when the matched lines leave X or Z free. Used all the time, they did harm on the Oct 16
+     footage: people sitting by the glass corners got taken for the corner and pulled good poses
+     off.
+   - **How a corner is measured.** The brightness change across the corner (either way round),
+     taking the strongest step in a narrow window.
+   - **Where.** Corners skip 8 cm either side of where a painted line ends at them (a stripe
+     ending is a much stronger step than the crease). They join a fit only once its search window
+     is 6 px or narrower.
+
+   `--no-corners` turns them off.
+4. **Floor prior.** The robot drives on a flat floor, so the cameras keep their height and tilt.
    A soft prior (1.5 cm, 1°) holds them there. Without it, a view of only the front wall can't
    tell a pitch error from a height error: 0.5° of pitch moves the front-wall lines as much as
    5 cm of height at 6 m.
-4. **Tracking (`track.py`).** Each frame is seeded from the last trusted pose, moved on at constant
+5. **Tracking (`track.py`).** Each frame is seeded from the last trusted pose, moved on at constant
    velocity. If the quick fit fails a check, the frame is retried with the full cold-start schedule.
-5. **Global search (`search.py`).** Used for the first frame, and after the track is lost. Every
+6. **Global search (`search.py`).** Used for the first frame, and after the track is lost. Every
    floor position (30 cm grid) × yaw (6°) at the rig's height and pitch is scored with an
    orientation-aware chamfer test: does each projected line land on evidence that runs the same
    way? The ten best distinct hypotheses are refined with the full fit, and the one that
    explains the most court wins (inliers minus twice the misses; a mean cost would favour poses
    that see almost nothing).
-6. **Survey (`survey.py`).** Solves one joint least-squares problem over about 80 well-tracked
+7. **Survey (`survey.py`).** Solves one joint least-squares problem over about 80 well-tracked
    frames: every frame's pose, plus one offset per line within its own wall or floor, with a
-   weak prior toward regulation. Lines with fewer than 500 measurements stay at regulation.
+   weak prior toward regulation. Lines with fewer than 500 measurements stay at regulation. The
+   wall corners get an offset too: the back corners along the side wall, the front corners
+   sideways.
+
+   By default `survey` measures the painted lines only. Then survey the corners on their own:
+   `survey ... --base court.json --free corners`. With line offsets and corner positions all
+   free at once, they drift off together (by up to 10 cm) instead of settling.
 
 ### The two lessons from the prototype
 
@@ -164,8 +187,8 @@ behind the short line and turns through 360°):
 
 | | |
 |---|---|
-| passed | **14,031 (98.6%)**; with regulation lines instead of the surveyed court: 12,078 (84.9%) |
-| flagged | 194, all between 10.5 s and 12.9 s, while the robot faces the right side wall from about 1 m with one floor line in view; reacquired the moment the back wall came into view. No flagged frame outside that stretch |
+| passed | **14,051 (98.8%)** with wall corners as a fallback; lines only: 14,031; corners used all the time: 14,008; regulation lines, no survey: 12,078 (84.9%) |
+| flagged | 174, all between 11.3 s and 12.9 s, while the robot faces the right side wall from about 1 m with one floor line in view; reacquired the moment the back wall came into view. No flagged frame outside that stretch |
 | jitter, facing the front wall | 1.1 / 0.9 / 1.3 mm (7,567 frames) |
 | jitter, facing the glass back wall | 1.5 / 1.3 / 1.6 mm (6,173 frames) |
 | parked at the start, player moving in view | 0.7 / 0.4 / 0.3 mm frame to frame; a slow wander of ±4 mm |
@@ -174,7 +197,9 @@ behind the short line and turns through 360°):
 | mirror check | 235 runs; the mirror was clearly worse every time |
 | speed | **25.8 ms per pair median (39 Hz)**, p95 39 ms, video decode excluded; a cold global search takes about 5 s |
 
-**This court's survey** (`config/2026-10-16/court.json`). Offsets from regulation, in cm, each
+**This court's survey** (`config/2026-10-16/court.json`). The wall corners: front corners
+within 1 cm of regulation (the court is about 1.1 cm narrow), both back corners 2.9 cm toward
+the front (the side walls meet the glass slightly inside the back-wall plane). Offsets from regulation, in cm, each
 along the line's own surface (up for wall lines; +X or +Z for floor lines):
 
 | line | service | tin | front out | side out L / R | back out (glass) | short | half | box R inner | box R back |
@@ -195,9 +220,10 @@ while still passing.
 - **Facing a side wall from about a metre away**, only one floor line is in view and the pose
   can't be determined. Those frames are flagged until a second line direction appears; on the
   Oct 16 take that was 1.6 s.
-- **Facing the front wall**, sideways position (X) rests on the side-out and box lines alone.
-  If none of them is matched, the frame is flagged `weak_geometry` rather than reported with a
-  made-up X. Height and pitch lean on the floor prior.
+- **Facing a wall**, the position along that wall rests on its corners and on the side-out and
+  box lines. If none is matched (a player in front of both corners, say), the frame is flagged
+  `weak_geometry` rather than reported with a made-up X. Height and pitch lean on the floor
+  prior.
 - **Silent errors are still possible when the court model is wrong.** The worst seen was 14 cm at
   62% support, on lines that weren't surveyed. Survey from footage that covers both service
   boxes and the back wall. A periodic multi-seed check would catch the rest; it isn't built yet.

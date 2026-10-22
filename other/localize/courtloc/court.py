@@ -48,7 +48,40 @@ LINES = {
     "box_right_inner": (_p(BOX_INNER_X_R, 0, SHORT_Z), _p(BOX_INNER_X_R, 0, BOX_BACK_Z)),
     "box_right_back": (_p(BOX_INNER_X_R, 0, BOX_BACK_Z), _p(W, 0, BOX_BACK_Z)),
 }
-NAMES = list(LINES)
+
+# Wall corners: the vertical creases where two walls meet. Not painted lines but edges (a
+# brightness step: the walls catch the light differently; at the glass back wall, white side wall
+# against the view through the glass). They pin the robot's position along the wall it faces,
+# which the cross-court lines on that wall can't. Each corner is used in pieces: from 15 cm up
+# (clear of the floor) to below the out line, skipping JUNCTION_GAP either side of where a
+# painted line ends at the corner. A stripe ending makes a far stronger sideways step than the
+# crease itself and would drag the measurement around.
+JUNCTION_GAP = 0.08
+
+
+def _corner(x, z, top, crossings):
+    cuts = [0.15]
+    for y in sorted(crossings):
+        cuts += [y - JUNCTION_GAP, y + JUNCTION_GAP]
+    cuts.append(top - JUNCTION_GAP)
+    return [(_p(x, a, z), _p(x, b, z)) for a, b in zip(cuts[::2], cuts[1::2]) if b - a > 0.1]
+
+
+EDGES = {
+    "corner_front_left": _corner(0, 0, FRONT_OUT_Y, (TIN_Y, SERVICE_Y)),
+    "corner_front_right": _corner(W, 0, FRONT_OUT_Y, (TIN_Y, SERVICE_Y)),
+    "corner_back_left": _corner(0, L, BACK_OUT_Y, ()),
+    "corner_back_right": _corner(W, L, BACK_OUT_Y, ()),
+}
+# A surveyed corner moves along this: the back corners along the side wall (where the side
+# wall really meets the back wall, e.g. a glass wall set in a little), the front corners
+# sideways (the court isn't exactly 6.40 m wide).
+EDGE_ACROSS = {
+    "corner_front_left": np.array([1.0, 0, 0]), "corner_front_right": np.array([1.0, 0, 0]),
+    "corner_back_left": np.array([0, 0, 1.0]), "corner_back_right": np.array([0, 0, 1.0]),
+}
+NAMES = list(LINES) + list(EDGES)
+IS_EDGE = np.array([n in EDGES for n in NAMES])
 
 
 def _across(a, b):
@@ -75,23 +108,29 @@ class Court:
         self.mirrored = dict(mirrored or {})     # line -> partner its offset was copied from
         unknown = set(self.offsets) - set(NAMES)
         if unknown:
-            raise ValueError(f"unknown lines: {sorted(unknown)}")
-        self.across = {n: _across(a, b) for n, (a, b) in LINES.items()}
+            raise ValueError(f"unknown lines or corners: {sorted(unknown)}")
+        self.across = {**{n: _across(a, b) for n, (a, b) in LINES.items()}, **EDGE_ACROSS}
         self.lines = {n: (a + self.offsets.get(n, 0.0) * self.across[n],
                           b + self.offsets.get(n, 0.0) * self.across[n])
                       for n, (a, b) in LINES.items()}
+        # Every feature as a list of segments, in NAMES order.
+        shift = lambda n: self.offsets.get(n, 0.0) * self.across[n]
+        self.features = {**{n: [ab] for n, ab in self.lines.items()},
+                         **{n: [(a + shift(n), b + shift(n)) for a, b in segs]
+                            for n, segs in EDGES.items()}}
         self._cache = {}
 
     def sample(self, step=0.05):
-        """Points along every line at most `step` apart: (points (N,3), unit directions (N,3),
-        line index per point (N,)), indices into NAMES."""
+        """Points along every line and wall corner at most `step` apart: (points (N,3), unit
+        directions (N,3), feature index per point (N,)), indices into NAMES."""
         if step not in self._cache:
             pts, dirs, ids = [], [], []
-            for i, (a, b) in enumerate(self.lines.values()):
-                n = max(2, int(np.ceil(np.linalg.norm(b - a) / step)) + 1)
-                pts.append(a + np.linspace(0, 1, n)[:, None] * (b - a))
-                dirs.append(np.repeat(((b - a) / np.linalg.norm(b - a))[None], n, 0))
-                ids.append(np.full(n, i))
+            for i, segs in enumerate(self.features.values()):
+                for a, b in segs:
+                    n = max(2, int(np.ceil(np.linalg.norm(b - a) / step)) + 1)
+                    pts.append(a + np.linspace(0, 1, n)[:, None] * (b - a))
+                    dirs.append(np.repeat(((b - a) / np.linalg.norm(b - a))[None], n, 0))
+                    ids.append(np.full(n, i))
             self._cache[step] = (np.concatenate(pts), np.concatenate(dirs), np.concatenate(ids))
         return self._cache[step]
 
@@ -112,6 +151,8 @@ MIRROR_PARTNER = {
     "box_left_inner": ("box_right_inner", -1), "box_right_inner": ("box_left_inner", -1),
     "box_left_back": ("box_right_back", 1), "box_right_back": ("box_left_back", 1),
     "side_out_left": ("side_out_right", 1), "side_out_right": ("side_out_left", 1),
+    "corner_front_left": ("corner_front_right", -1), "corner_front_right": ("corner_front_left", -1),
+    "corner_back_left": ("corner_back_right", 1), "corner_back_right": ("corner_back_left", 1),
 }
 
 

@@ -25,6 +25,8 @@ SPACING_PX = 9.0          # gap between samples along a projected line ...
 MIN_PER_LINE = 16         # ... unless that leaves a line with fewer samples than this
 ALONG = (-4, -2, 0, 2, 4)  # px along the line the profile is averaged over (rejects blobs)
 MIN_PEAK = 10.0           # weakest evidence (grey levels) that counts as a stripe
+MIN_EDGE = 2.0            # weakest step (grey levels / px) that counts as a corner edge
+CORNER_MAX_RADIUS = 6     # corners join the fit once the search window is this narrow (px)
 INLIER_PX = 2.5           # residual that counts as on the line in the final tally
 SCHEDULE = (24, 24, 16, 16, 10, 10, 6, 6, 4, 3)   # search half-widths per iteration (px), cold start
 TRACK_SCHEDULE = (6, 3)                  # seeded from the previous frame's pose
@@ -39,6 +41,7 @@ class View:
     lens: object
     evidence: np.ndarray
     mask: np.ndarray
+    grey: np.ndarray = None       # evidence.grey(img) for the wall corners; None leaves them out
 
     def __post_init__(self):
         self.evidence = self.evidence * (self.mask > 0)
@@ -127,10 +130,22 @@ def _samples(view, R, t, m):
     return idx[keep], uv[keep], normal
 
 
-def _search(view, uv, normal, radius):
-    """Signed offset (px, along normal) to the centre of the nearest evidence stripe peaking
-    within +-radius, NaN if none. The profile is averaged along the line so only stripes
-    parallel to it count, and runs MARGIN_PX past the radius so wide stripes can be centred."""
+def _search(view, uv, normal, radius, edge=None):
+    """Signed offset (px, along normal) to the centre of the nearest feature peaking within
+    +-radius, NaN if none: a stripe of line evidence, or for samples flagged in `edge` a step in
+    brightness across the normal (either way round). The profile is averaged along the feature so
+    only ones parallel to it count, and runs MARGIN_PX past the radius so wide stripes can be
+    centred."""
+    off = np.full(len(uv), np.nan)
+    top = np.zeros(len(uv))
+    edge = np.zeros(len(uv), bool) if edge is None else edge
+    for sel, is_edge in ((~edge, False), (edge, True)):
+        if sel.any() and (not is_edge or view.grey is not None):
+            off[sel], top[sel] = _search_kind(view, uv[sel], normal[sel], radius, is_edge)
+    return off, top
+
+
+def _search_kind(view, uv, normal, radius, is_edge):
     s = np.arange(-radius - MARGIN_PX, radius + MARGIN_PX + 1, dtype=np.float32)
     a = np.array(ALONG, dtype=np.float32)
     tang = np.stack([normal[:, 1], -normal[:, 0]], 1).astype(np.float32)
@@ -140,13 +155,30 @@ def _search(view, uv, normal, radius):
            + a[None, None, :, None] * tang[:, None, None, :])
     N, S, A = pts.shape[:3]
     flat = pts.reshape(N, S * A, 2)
-    prof = cv2.remap(view.evidence, flat[..., 0], flat[..., 1], cv2.INTER_LINEAR,
-                     borderMode=cv2.BORDER_CONSTANT, borderValue=0)
-    prof = prof.reshape(N, S, A).mean(2)
+    sample = lambda im: cv2.remap(im, flat[..., 0], flat[..., 1], cv2.INTER_LINEAR,
+                                  borderMode=cv2.BORDER_CONSTANT, borderValue=0).reshape(N, S, A)
+    if is_edge:
+        # Brightness averaged along the edge, then its change across it (central difference):
+        # a step either way round. Zero where the profile leaves the valid image (the lens rim
+        # is a far stronger step than any wall corner).
+        g = sample(view.grey).mean(2)
+        inside = cv2.remap(view.mask, flat[..., 0], flat[..., 1], cv2.INTER_NEAREST,
+                           borderMode=cv2.BORDER_CONSTANT, borderValue=0).reshape(N, S, A)
+        inside = inside.min(2) > 0
+        prof = np.zeros_like(g)
+        prof[:, 1:-1] = np.abs(g[:, 2:] - g[:, :-2]) / 2 * (inside[:, 2:] & inside[:, :-2])
+    else:
+        prof = sample(view.evidence).mean(2)
+    floor = MIN_EDGE if is_edge else MIN_PEAK
     # Local maxima above MIN_PEAK (plateaus included); take the one nearest the prediction.
     c = prof[:, 1:-1]
-    peak = (c >= prof[:, :-2]) & (c >= prof[:, 2:]) & (c >= MIN_PEAK)
-    dist = np.where(peak & (np.abs(s[1:-1]) <= radius)[None, :], np.abs(s[1:-1])[None, :], np.inf)
+    peak = (c >= prof[:, :-2]) & (c >= prof[:, 2:]) & (c >= floor)
+    within = peak & (np.abs(s[1:-1]) <= radius)[None, :]
+    if is_edge:
+        # A wall corner is a faint step: the nearest bump could be noise, so take the strongest.
+        dist = np.where(within, -c, np.inf)
+    else:
+        dist = np.where(within, np.abs(s[1:-1])[None, :], np.inf)
     j = np.argmin(dist, 1) + 1
     rows = np.arange(N)
     found = np.isfinite(dist[rows, j - 1])
@@ -201,23 +233,29 @@ def _floor_terms(rig, R, t, floor):
                      (roll - floor["roll"]) / floor["sigma_deg"]])
 
 
-def _observe(views, rig, R, t, radius, m):
+def _observe(views, rig, R, t, radius, m, corners=True):
     obs, sizes = [], []
     for i, v in enumerate(views):
         if v is None:
             continue
         Ri, ti = rig.cam(i, R, t)
         idx, uv, normal = _samples(v, Ri, ti, m)
+        if not corners or v.grey is None or radius > CORNER_MAX_RADIUS:
+            # Corners not measured, or the pose isn't close enough yet: a wide window would
+            # take whatever strong edge is nearby (a glass frame, a person) for the corner.
+            keep = ~court.IS_EDGE[m.ids[idx]]
+            idx, uv, normal = idx[keep], uv[keep], normal[keep]
         sizes.append(len(idx))
         if len(idx) == 0:
             continue
-        off, _ = _search(v, uv, normal, radius)
+        off, _ = _search(v, uv, normal, radius, court.IS_EDGE[m.ids[idx]])
         good = np.isfinite(off)
         obs.append((i, (idx[good], uv[good] + off[good, None] * normal[good], normal[good])))
     return obs, sum(sizes)
 
 
-def fit_pose(views, rig, R, t, schedule=SCHEDULE, prior=None, floor=None, court=None):
+def fit_pose(views, rig, R, t, schedule=SCHEDULE, prior=None, floor=None, court=None,
+             corners=False):
     """Fit the camera-0 pose starting from (R, t). `views[i]` is camera i's View (or None).
 
     prior: optional (sigma_rot_rad, sigma_trans_m) pulling toward the starting pose, which keeps
@@ -226,13 +264,16 @@ def fit_pose(views, rig, R, t, schedule=SCHEDULE, prior=None, floor=None, court=
     flat floor, so its cameras keep their height and tilt. With only distant lines in view
     (facing the front wall), a pitch error and a height error look alike; this settles it.
     court: a surveyed court.Court (default: regulation).
+    corners: also fit the wall corners (views need a grey image). Off by default: people and
+    furniture sit by the corners, so the tracker brings them in only when the lines alone leave
+    the position along a wall free.
     """
     m = _model(court)
     R0, t0 = R.copy(), t.copy()
     eps = 1e-5
     schedule = tuple(schedule) + (schedule[-1],) * EXTRA_ITERS
     for it, radius in enumerate(schedule):
-        obs, n_samples = _observe(views, rig, R, t, radius, m)
+        obs, n_samples = _observe(views, rig, R, t, radius, m, corners)
         r = _residuals(views, rig, R, t, obs, m)
         if len(r) < 12:
             return Fit(R, t, iters=it)
@@ -268,7 +309,8 @@ def fit_pose(views, rig, R, t, schedule=SCHEDULE, prior=None, floor=None, court=
             break
     # The last step was tiny: score the final pose against the last search's measurements
     # (taken at the final radius) rather than searching the images again.
-    return _evaluate(views, rig, R, t, it + 1, m, (obs, n_samples) if radius <= 3 else None)
+    return _evaluate(views, rig, R, t, it + 1, m, (obs, n_samples) if radius <= 3 else None,
+                     corners)
 
 
 def _pose_diff(R, t, R0, t0):
@@ -277,10 +319,10 @@ def _pose_diff(R, t, R0, t0):
     return np.r_[rotvec(dR), t - dR @ t0]
 
 
-def _evaluate(views, rig, R, t, iters, m, measured=None):
+def _evaluate(views, rig, R, t, iters, m, measured=None, corners=False):
     """Final measurements at a small radius: inliers, rms, per-line support, covariance.
     measured: (obs, n_samples) already taken at radius 3 near this pose, to reuse."""
-    obs, n_samples = measured or _observe(views, rig, R, t, 3, m)
+    obs, n_samples = measured or _observe(views, rig, R, t, 3, m, corners)
     r = _residuals(views, rig, R, t, obs, m)
     f = Fit(R, t, n_samples=n_samples, iters=iters)
     if len(r) == 0 or n_samples == 0:

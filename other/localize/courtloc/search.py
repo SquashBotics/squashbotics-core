@@ -68,7 +68,9 @@ def _score(view, maps, R, Cs, P, D):
 def global_search(views, rig, height=0.61, pitches=(-6.0, 0.0, 6.0), yaw_step=6.0,
                   xy_step=0.3, keep=10, maps=None, floor=None, court=None):
     """Fits from the `keep` best distinct grid hypotheses, best (highest score) first."""
-    P, D, _ = (court or courtmod.REGULATION).sample(0.2)
+    P, D, ids = (court or courtmod.REGULATION).sample(0.2)
+    lines = ~courtmod.IS_EDGE[ids]               # the chamfer score only knows painted lines
+    P, D = P[lines], D[lines]
     xs = np.arange(0.25, courtmod.WIDTH - 0.2, xy_step)
     zs = np.arange(0.25, courtmod.LENGTH - 0.2, xy_step)
     centres = np.array([(x, height, z) for x in xs for z in zs])

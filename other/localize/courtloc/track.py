@@ -74,7 +74,8 @@ class Record:
 # lines parallel to Z (half line, box inners) say nothing about Z. A fit whose inlier lines are
 # all parallel to one axis has that axis free, whatever its covariance claims (lens distortion
 # curves the lines in the image, which the linearised covariance mistakes for information).
-_DIR = {n: (b - a) / np.linalg.norm(b - a) for n, (a, b) in court.LINES.items()}
+_DIR = {n: (b - a) / np.linalg.norm(b - a)
+        for n, (a, b) in {**court.LINES, **{k: v[0] for k, v in court.EDGES.items()}}.items()}
 PINS_X = {n for n, d in _DIR.items() if abs(d[0]) < 0.9}
 PINS_Z = {n for n, d in _DIR.items() if abs(d[2]) < 0.9}
 
@@ -96,8 +97,10 @@ def _extrapolate(a, b, t):
 
 
 class Tracker:
-    def __init__(self, lenses, rig, masks, nominal=None, gates=None, court=None):
+    def __init__(self, lenses, rig, masks, nominal=None, gates=None, court=None, corners=True):
+        """corners: when the lines leave X or Z free, also fit the vertical wall corners."""
         self.lenses, self.rig, self.masks, self.court = lenses, rig, masks, court
+        self.corners = corners
         self._pool = ThreadPoolExecutor(max_workers=len(lenses))
         self.nominal = nominal or {}
         self.g = gates or Gates()
@@ -115,8 +118,9 @@ class Tracker:
 
     def views(self, imgs):
         # One thread per camera: OpenCV releases the GIL, so the two run side by side.
-        evs = list(self._pool.map(evidence.line_evidence, imgs))
-        return [View(l, ev, m) for l, ev, m in zip(self.lenses, evs, self.masks)]
+        feats = list(self._pool.map(evidence.features if self.corners else
+                                    lambda im: (evidence.line_evidence(im), None), imgs))
+        return [View(l, ev, m, g) for l, (ev, g), m in zip(self.lenses, feats, self.masks)]
 
     def predict(self, t):
         """Seed pose for time t: constant velocity over the last two trusted fits when they're
@@ -139,12 +143,14 @@ class Tracker:
                 mode = "retry"
                 f = fit_pose(views, self.rig, R0, t0, SCHEDULE, prior=(0.5, 1.0),
                              floor=self.floor, court=self.court)
+            f = self._with_corners(views, f)
         else:
             # Lost: a cheap refit from where we last were, and every few frames a full search.
             mode = "recover"
             if self.last_seen is not None:
-                f = fit_pose(views, self.rig, *self.last_seen[:2], SCHEDULE, floor=self.floor,
-                             court=self.court)
+                f = self._with_corners(views, fit_pose(
+                    views, self.rig, *self.last_seen[:2], SCHEDULE, floor=self.floor,
+                    court=self.court))
             failed = f is None or self._flags(f, t, None)[1]
             # Lines in view but the old pose doesn't explain them: worth searching soon.
             # Nothing in view (a bare wall): only every search_every frames.
@@ -160,8 +166,9 @@ class Tracker:
                 fits = global_search(views, self.rig, **kw)
                 f = fits[0] if fits else None
                 if f is not None:
-                    f = fit_pose(views, self.rig, f.R, f.t, TRACK_SCHEDULE, floor=self.floor,
-                                 court=self.court)
+                    f = self._with_corners(views, fit_pose(
+                        views, self.rig, f.R, f.t, TRACK_SCHEDULE, floor=self.floor,
+                        court=self.court))
             if mode != "search" and self.since_search is not None:
                 self.since_search += 1
             check_mirror = True
@@ -190,6 +197,17 @@ class Tracker:
                 rec.mode = "lost"
         rec.ms = (time.perf_counter() - t_start) * 1e3
         return rec
+
+    def _with_corners(self, views, f):
+        """Refit with the wall corners when the lines leave X or Z free (facing a wall, say).
+        Only then: elsewhere a person by a corner can pass for it and pull a good pose off."""
+        if not self.corners or f is None or not f.ok:
+            return f
+        strong = {n for n, c in f.lines.items() if c >= self.g.line_inliers}
+        if strong & PINS_X and strong & PINS_Z:
+            return f
+        return fit_pose(views, self.rig, f.R, f.t, TRACK_SCHEDULE, prior=(0.3, 0.5),
+                        floor=self.floor, court=self.court, corners=True)
 
     def _flags(self, f, t, seed):
         """(flags, any_hard) for a fit; seed is the (R, t, time) it must be continuous with."""

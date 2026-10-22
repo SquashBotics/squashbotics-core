@@ -37,15 +37,16 @@ def _normal(a, b):
     return n / np.linalg.norm(n)
 
 
-def render(lens, R, t, colors=None, hide=(), seed=0, court=courtmod.REGULATION):
+def render(lens, R, t, colors=None, hide=(), seed=0, court=courtmod.REGULATION, walls=True):
     """BGR image of the court lines seen by a camera at (R, t). `colors` maps line names to BGR
     (default: box lines red, the rest dark); `hide` leaves lines out; `court` can be one painted
-    off regulation."""
+    off regulation. With `walls`, each wall and the floor get their own grey (lit differently),
+    so the wall corners show as brightness steps, as in the footage."""
     w, h = lens.size
     rng = np.random.default_rng(seed)
-    img = np.full((h, w, 3), 205, np.uint8)
+    img = _surfaces(lens, R, t) if walls else np.full((h, w), 205.0, np.float32)
     noise = cv2.GaussianBlur(rng.normal(0, 6, (h, w)).astype(np.float32), (0, 0), 2)
-    img = np.clip(img + noise[..., None], 0, 255).astype(np.uint8)
+    img = np.clip(img[..., None] + noise[..., None], 0, 255).astype(np.uint8).repeat(3, 2)
     colors = colors or {}
     for name, (a, b) in court.lines.items():
         if name in hide:
@@ -64,6 +65,34 @@ def render(lens, R, t, colors=None, hide=(), seed=0, court=courtmod.REGULATION):
     rim = ((xx - w / 2) / (0.49 * w)) ** 2 + ((yy - h / 2) / (0.62 * h)) ** 2 > 1
     img[rim] = 20
     return img
+
+
+SHADES = {"floor": 190.0, "front": 214.0, "back": 200.0, "left": 204.0, "right": 180.0}
+
+
+def _surfaces(lens, R, t):
+    """Grey level per pixel from the surface its ray hits first (inside the court's box)."""
+    w, h = lens.size
+    uu, vv = np.meshgrid(np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32))
+    pix = np.stack([uu.ravel(), vv.ravel()], 1).reshape(-1, 1, 2)
+    xy = cv2.undistortPoints(pix, lens.K, lens.dist).reshape(-1, 2)
+    d = np.c_[xy, np.ones(len(xy))] @ R                   # ray directions in the world
+    C = -R.T @ t
+    planes = [("floor", 1, 0.0), ("front", 2, 0.0), ("back", 2, courtmod.LENGTH),
+              ("left", 0, 0.0), ("right", 0, courtmod.WIDTH)]
+    best = np.full(len(d), np.inf)
+    shade = np.full(len(d), 120.0)                         # nothing hit (above the walls)
+    for name, axis, val in planes:
+        with np.errstate(divide="ignore", invalid="ignore"):
+            s = (val - C[axis]) / d[:, axis]
+        P = C + s[:, None] * d
+        inside = ((s > 0) & (P[:, 0] >= -1e-6) & (P[:, 0] <= courtmod.WIDTH + 1e-6)
+                  & (P[:, 2] >= -1e-6) & (P[:, 2] <= courtmod.LENGTH + 1e-6) & (P[:, 1] >= -1e-6)
+                  & (P[:, 1] <= 6.0))
+        hit = inside & (s < best)
+        best[hit] = s[hit]
+        shade[hit] = SHADES[name]
+    return cv2.GaussianBlur(shade.reshape(h, w).astype(np.float32), (0, 0), 0.7)
 
 
 def stereo(C, yaw, pitch=-1.0, roll=0.5, rig=RIG, **kw):

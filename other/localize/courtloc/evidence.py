@@ -21,6 +21,18 @@ def line_evidence(img, kernel=KERNEL):
     return out.astype(np.float32)
 
 
+def grey(img):
+    """float32 grey level, lightly smoothed: what the wall-corner edges are measured on (the
+    fit takes brightness differences across each corner at its sample points only)."""
+    g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    return cv2.GaussianBlur(g, (3, 3), 0).astype(np.float32)
+
+
+def features(img):
+    """Everything a fit needs from one image: (line evidence, grey image)."""
+    return line_evidence(img), grey(img)
+
+
 def vignette_mask(frames, thresh=45, margin=12):
     """uint8 mask of pixels inside the lens's image circle, from a few frames of one camera.
 

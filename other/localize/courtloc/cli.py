@@ -68,12 +68,16 @@ def _survey(a):
         lenses = [take.lens(0), take.lens(1)]
         for p, a0, a1 in take.frames(0, max(rows) + 1):
             if p in rows:
-                views = [View(l, evidence.line_evidence(im), m)
+                views = [View(l, evidence.line_evidence(im), m, evidence.grey(im))
                          for l, im, m in zip(lenses, (a0, a1), masks)]
                 frames.append((views, *seed_pose(rows[p], rig)))
         print(f"{take.name}: {len(rows)} frames", file=sys.stderr)
-    crt, counts, hist = survey(frames, rig, floor=floor,
-                               log=lambda s: print(s, file=sys.stderr))
+    from .court import EDGES
+    free = None
+    if a.free:
+        free = set(EDGES) if a.free == "corners" else set(a.free.split(","))
+    crt, counts, hist = survey(frames, rig, floor=floor, base=load_court(a.base) if a.base else None,
+                               free=free, log=lambda s: print(s, file=sys.stderr))
     doc = {"takes": [Path(p).name for p in a.take], "frames": len(frames), **crt.to_dict(),
            "samples": counts}
     Path(a.out).write_text(json.dumps(doc, indent=1))
@@ -150,11 +154,16 @@ def main(argv=None):
     s.add_argument("--court", help="court.json from survey (default: regulation lines)")
     s.add_argument("--step", type=int, default=1,
                    help="track every Nth pair (e.g. 4 for ~30 Hz from 120 Hz footage)")
+    s.add_argument("--no-corners", action="store_true",
+                   help="fit the painted lines only, not the wall corners")
     s = sub.add_parser("survey", help="measure this court's line positions -> court.json")
     s.add_argument("take", nargs="+", help="tracked takes (each needs localize/poses.csv)")
     s.add_argument("--rig", required=True, help="rig.json")
     s.add_argument("--out", required=True, help="court.json to write")
     s.add_argument("--frames", type=int, default=40, help="frames per take")
+    s.add_argument("--base", help="court.json to start from (default: regulation)")
+    s.add_argument("--free", help="comma-separated lines/corners to survey, or 'corners' "
+                                  "(default: the painted lines); the rest stay as in --base")
     for s in sub.choices.values():
         s.add_argument("--start", type=int, default=0, help="first pair")
         s.add_argument("--stop", type=int, help="pair to stop before")
@@ -185,7 +194,7 @@ def main(argv=None):
     crt = load_court(a.court) if a.court else None
     out.mkdir(parents=True, exist_ok=True)
     lenses = [take.lens(0), take.lens(1)]
-    trk = Tracker(lenses, rig, masks_for(take), nominal, court=crt)
+    trk = Tracker(lenses, rig, masks_for(take), nominal, court=crt, corners=not a.no_corners)
     writer = None
     if a.video:
         import cv2

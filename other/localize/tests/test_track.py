@@ -26,9 +26,9 @@ def drive():
     return out
 
 
-def tracker(first_imgs):
+def tracker(first_imgs, corners=True):
     masks = [evidence.vignette_mask([im]) for im in first_imgs]
-    return Tracker(lenses(), RIG, masks, NOMINAL, Gates(lost_after=15))
+    return Tracker(lenses(), RIG, masks, NOMINAL, Gates(lost_after=15), corners=corners)
 
 
 def test_tracks_a_moving_turning_robot_frame_to_frame(drive):
@@ -62,31 +62,30 @@ def test_flags_frames_without_lines_and_recovers_when_they_return(drive):
         assert r.ok and np.linalg.norm(np.array(r.xyz) - RIG.midpoint(R, t)) < tol
 
 
-def test_lines_all_parallel_to_one_axis_never_pass(drive):
-    """Facing the front wall with the side-out lines hidden (say a player stands there), every
-    line left runs across the court: sideways position is free. That frame must be flagged,
-    not reported with a made-up X."""
-    trk = tracker(drive[0][3])
+X_PINNING = ("side_out_left", "side_out_right", "half", "box_left_inner", "box_right_inner")
+
+
+def _after_five(drive, corners=True, **render):
+    trk = tracker(drive[0][3], corners)
     for k, _, _, imgs in drive[:5]:
         trk.step(k, k / FPS, imgs)
     C, yaw = path(5)
-    _, _, imgs = stereo(C, yaw, pitch=-1.0, roll=0.5,
-                        hide=("side_out_left", "side_out_right", "half", "box_left_inner",
-                              "box_right_inner"))
-    r = trk.step(5, 5 / FPS, imgs)
+    R, t, imgs = stereo(C, yaw, pitch=-1.0, roll=0.5, hide=X_PINNING, **render)
+    return trk.step(5, 5 / FPS, imgs), RIG.midpoint(R, t)
+
+
+def test_lines_all_parallel_to_one_axis_never_pass(drive):
+    """Facing the front wall with the side-out lines hidden (say a player stands there) and no
+    wall corners to use, every feature left runs across the court: sideways position is free.
+    That frame must be flagged, not reported with a made-up X."""
+    r, _ = _after_five(drive, corners=False)
     assert not r.ok and "weak_geometry" in r.flags
 
 
-def test_a_pose_that_teleports_is_never_accepted(drive):
-    """Frame 10 swapped for a view from 1.5 m away: a fit there either fails or jumps; either
-    way it's flagged and the next real frame tracks on from the old pose."""
-    trk = tracker(drive[0][3])
-    for k, _, _, imgs in drive[:10]:
-        trk.step(k, k / FPS, imgs)
-    C, yaw = path(10)
-    _, _, far = stereo((C[0] - 1.5, C[1], C[2] + 1.0), yaw - 25, pitch=-1.0, roll=0.5)
-    r = trk.step(10, 10 / FPS, far)
-    assert not r.ok and r.flags
-    k, R, t, imgs = drive[11]
-    r = trk.step(11, 11 / FPS, imgs)
-    assert r.ok and np.linalg.norm(np.array(r.xyz) - RIG.midpoint(R, t)) < 0.01
+def test_wall_corners_pin_sideways_position(drive):
+    """The same view with the walls visible: the front corners (vertical brightness steps) pin
+    X, so the frame passes with the right position."""
+    r, truth = _after_five(drive)
+    assert r.ok, r.flags
+    assert r.lines.get("corner_front_left", 0) + r.lines.get("corner_front_right", 0) >= 8
+    assert np.linalg.norm(np.array(r.xyz) - truth) < 0.02

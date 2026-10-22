@@ -13,8 +13,9 @@ POSE = dict(C=(5.14, 0.62, 8.48), yaw=2.8)       # where the robot sat on 2026-1
 NOMINAL = dict(height=0.62, pitch=-1.0, roll=0.5)
 
 
-def views(imgs):
-    return [View(l, evidence.line_evidence(im), evidence.vignette_mask([im]))
+def views(imgs, corners=True):
+    return [View(l, evidence.line_evidence(im), evidence.vignette_mask([im]),
+                 evidence.grey(im) if corners else None)
             for l, im in zip(lenses(), imgs)]
 
 
