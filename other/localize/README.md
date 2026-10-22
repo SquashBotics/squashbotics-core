@@ -66,7 +66,36 @@ if rec.ok:
 - **While flagged:** the last good position is shown in grey with how long ago it was, the
   rejected estimate as a red ring, and the reason.
 
-### Robot and ball together: `play`
+### Robot and ball together, with SquashBot's ball tracker: `squashbot-track` + `compose`
+
+The ball comes from [SquashBot](https://github.com/srbteam/squashbot), the team's ball tracker,
+used as it is, and the robot's position from this package, in one video:
+
+```
+uv run python -m courtloc squashbot-track <take> --repo /path/to/squashbot --start-s 20 --end-s 80
+uv run python -m courtloc compose <take> --squashbot <take>/squashbot/cam0.pkl <take>/squashbot/cam1.pkl \
+    --start-s 20 --end-s 80 --rig config/2026-10-16/rig.json --court config/2026-10-16/court.json
+```
+
+1. **`squashbot-track`** runs SquashBot's per-camera ball tracking (`final_tracker.per_view_track`)
+   on both cameras, in parallel. That's its CNN detector (`wasb_squash_v3.pt` by default;
+   `--ckpt` for another), with the player-body veto, the trajectory linker, and the Kalman/RTS
+   smoothing. It writes `cam0.pkl` and `cam1.pkl`: one pixel track per camera.
+   - **Dependencies:** SquashBot's own (torch, scipy, pyyaml, and MediaPipe 0.10.x; newer
+     MediaPipe has dropped the pose API its veto uses).
+   - **Speed:** about 0.27 s per frame per camera on a 4-core CPU, so about an hour for 60 s of
+     footage. `--device cuda` on the Jetson.
+2. **`compose`** runs the localizer over the same frames. It looks up SquashBot's ball in each
+   camera at that camera's own frame timestamp, then triangulates the two with that frame's
+   camera poses, rejecting pairs that disagree by over 10 px or land outside the court. It
+   writes `compose.mp4` (the `--video` view plus the ball, in the cameras and on the court
+   panel) and `ball3d.csv`.
+
+SquashBot's own 3D stage isn't used. It assumes its old fixed 295 mm rig and court poses clicked
+per clip. Triangulating with the localizer's poses gives the right 3D on this rig, and keeps it
+right while the robot moves.
+
+### Robot and ball together, without a trained model: `play`
 
 ```
 uv run python -m courtloc play <take> --rig config/2026-10-16/rig.json \

@@ -164,6 +164,25 @@ def main(argv=None):
     s.add_argument("--no-corners", action="store_true", help="fit the painted lines only")
     s.add_argument("--detector", help="the ball tracker's trained detector.pt (needs torch); "
                                       "default: motion blobs, no model")
+    s = sub.add_parser("squashbot-track",
+                       help="SquashBot's ball tracking on both cameras -> cam0.pkl, cam1.pkl")
+    s.add_argument("take")
+    s.add_argument("--repo", required=True, help="a SquashBot checkout (github.com/srbteam/squashbot)")
+    s.add_argument("--ckpt", default="checkpoints/wasb_squash_v3.pt", help="its detector checkpoint")
+    s.add_argument("--start-s", type=float, required=True)
+    s.add_argument("--end-s", type=float, required=True)
+    s.add_argument("--device", default="cpu", help="cpu or cuda")
+    s.add_argument("--out", help="default: <take>/squashbot")
+    s = sub.add_parser("compose", help="robot position + SquashBot's ball -> compose.mp4")
+    s.add_argument("take")
+    s.add_argument("--squashbot", nargs=2, required=True, metavar=("CAM0_PKL", "CAM1_PKL"),
+                   help="tracks from squashbot-track")
+    s.add_argument("--start-s", type=float, required=True)
+    s.add_argument("--end-s", type=float, required=True)
+    s.add_argument("--rig", help="rig.json (default: <take>/localize/rig.json)")
+    s.add_argument("--court", help="court.json from survey (default: regulation lines)")
+    s.add_argument("--out", help="output directory (default: <take>/localize)")
+    s.add_argument("--no-corners", action="store_true", help="fit the painted lines only")
     s = sub.add_parser("survey", help="measure this court's line positions -> court.json")
     s.add_argument("take", nargs="+", help="tracked takes (each needs localize/poses.csv)")
     s.add_argument("--rig", required=True, help="rig.json")
@@ -196,6 +215,18 @@ def main(argv=None):
         print(f"wrote {path}")
         return 0
 
+    if a.cmd == "squashbot-track":
+        from .compose import squashbot_track
+        for path, n, det in squashbot_track(take, Path(a.repo).resolve(), Path(a.ckpt),
+                                            a.start_s, a.end_s,
+                                            Path(a.out) if a.out else take.dir / "squashbot",
+                                            a.device):
+            print(f"{path}: {n} samples, {det} detected")
+        return 0
+    if a.cmd == "compose":
+        from .compose import main as compose_main
+        rig, nominal = load_rig(a.rig or out / "rig.json")
+        return compose_main(a, take, rig, nominal, load_court(a.court) if a.court else None, out)
     if a.cmd == "play":
         from .play import main as play_main
         rig, nominal = load_rig(a.rig or out / "rig.json")
