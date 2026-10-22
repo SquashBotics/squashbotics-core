@@ -156,6 +156,14 @@ def main(argv=None):
                    help="track every Nth pair (e.g. 4 for ~30 Hz from 120 Hz footage)")
     s.add_argument("--no-corners", action="store_true",
                    help="fit the painted lines only, not the wall corners")
+    s = sub.add_parser("play", help="robot position + ball tracking -> play.mp4, ball.csv")
+    s.add_argument("take")
+    s.add_argument("--rig", help="rig.json (default: <take>/localize/rig.json)")
+    s.add_argument("--court", help="court.json from survey (default: regulation lines)")
+    s.add_argument("--out", help="output directory (default: <take>/localize)")
+    s.add_argument("--no-corners", action="store_true", help="fit the painted lines only")
+    s.add_argument("--detector", help="the ball tracker's trained detector.pt (needs torch); "
+                                      "default: motion blobs, no model")
     s = sub.add_parser("survey", help="measure this court's line positions -> court.json")
     s.add_argument("take", nargs="+", help="tracked takes (each needs localize/poses.csv)")
     s.add_argument("--rig", required=True, help="rig.json")
@@ -187,6 +195,11 @@ def main(argv=None):
         print(json.dumps({"nominal": nominal, **stats}, indent=1))
         print(f"wrote {path}")
         return 0
+
+    if a.cmd == "play":
+        from .play import main as play_main
+        rig, nominal = load_rig(a.rig or out / "rig.json")
+        return play_main(a, take, rig, nominal, load_court(a.court) if a.court else None, out)
 
     from .calib import masks_for
     from .track import Tracker

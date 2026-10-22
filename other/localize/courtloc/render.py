@@ -16,15 +16,28 @@ def draw(img, lens, R, t, color, crt=None):
     return out
 
 
-def frame(imgs, lenses, rig, rec, crt=None, panel=None):
+BALL = (0, 215, 255)               # BGR yellow-orange
+
+
+def frame(imgs, lenses, rig, rec, crt=None, panel=None, ball_px=None):
     """One video frame: both camera views with the fitted lines, then `panel` (a CourtPanel
-    image) if given."""
+    image) if given. ball_px: per camera, the ball's recent pixel positions (oldest first; the
+    last is this frame's, or None if the ball isn't seen now)."""
     color = (0, 220, 0) if rec.ok else (0, 0, 255)
     tiles = []
     for k, (img, lens) in enumerate(zip(imgs, lenses)):
         out = img
         if rec.R is not None:
             out = draw(img, lens, *rig.cam(k, rec.R, rec.t_vec), color, crt)
+        if ball_px is not None:
+            out = out.copy() if out is img else out
+            trail = [p for p in ball_px[k] if p is not None]
+            for a, b in zip(trail, trail[1:]):
+                cv2.line(out, tuple(map(int, a)), tuple(map(int, b)), BALL, 1, cv2.LINE_AA)
+            if ball_px[k] and ball_px[k][-1] is not None:
+                u, v = map(int, ball_px[k][-1])
+                cv2.circle(out, (u, v), 9, (0, 0, 0), 3, cv2.LINE_AA)
+                cv2.circle(out, (u, v), 9, BALL, 2, cv2.LINE_AA)
         tiles.append(out)
     out = np.hstack(tiles)
     txt = (f"pair {rec.pair}  t={rec.t:7.3f}s  {rec.mode}  rms={rec.rms_px:4.2f}px  "
@@ -49,6 +62,7 @@ class CourtPanel:
     W, H = 420, 600
     PPM = 44                       # pixels per metre
     TRAIL_S = 3.0
+    BALL_TRAIL_S = 0.6
     HALF_FOV = 55.0                # degrees either side of the heading (both cameras together)
 
     def __init__(self):
@@ -56,6 +70,8 @@ class CourtPanel:
         self.ox, self.oy = (self.W - cw) / 2, 34
         self.trail = deque()
         self.last_good = None
+        self.ball_trail = deque()          # (t, x, y, z) of the ball, last BALL_TRAIL_S
+        self.ball = None                   # this frame's ball (x, y, z) or None
         self.base = self._court()
 
     def px(self, x, z):
@@ -99,6 +115,29 @@ class CourtPanel:
         while self.trail and rec.t - self.trail[0][0] > self.TRAIL_S:
             self.trail.popleft()
 
+    def update_ball(self, t, X):
+        """This frame's ball in the world frame (x, y up, z), or None if not seen."""
+        self.ball = None if X is None else tuple(X)
+        if X is not None:
+            self.ball_trail.append((t, *X))
+        while self.ball_trail and t - self.ball_trail[0][0] > self.BALL_TRAIL_S:
+            self.ball_trail.popleft()
+
+    def _ball(self, img):
+        """Ball trail and ball, coloured by height (yellow low, red high), with a drop line to
+        its spot on the floor when it's in the air."""
+        col = lambda y: (0, int(np.clip(215 - 60 * y, 40, 215)), 255)
+        pts = list(self.ball_trail)
+        for a, b in zip(pts, pts[1:]):
+            if b[0] - a[0] < 0.05:                       # don't join across a gap
+                cv2.line(img, self.px(a[1], a[3]), self.px(b[1], b[3]), col(b[2]), 2, cv2.LINE_AA)
+        if self.ball is not None:
+            x, y, z = self.ball
+            c = self.px(x, z)
+            r = int(4 + 2.5 * np.clip(y, 0, 4))          # higher -> bigger
+            cv2.circle(img, c, r, col(y), -1, cv2.LINE_AA)
+            cv2.circle(img, c, r, (20, 20, 20), 1, cv2.LINE_AA)
+
     def image(self, rec):
         img = self.base.copy()
         pts = list(self.trail)
@@ -106,6 +145,7 @@ class CourtPanel:
             f = i / len(pts)                      # older -> fainter
             col = tuple(int(c * f + 205 * (1 - f)) for c in (40, 160, 40))
             cv2.line(img, self.px(*pts[i - 1][1:]), self.px(*pts[i][1:]), col, 2, cv2.LINE_AA)
+        self._ball(img)
         if rec.ok:
             self._robot(img, rec, (30, 190, 30), fill=True)
         else:
@@ -149,6 +189,12 @@ class CourtPanel:
                 _text(img, f"{rec.t - g.t:4.1f} s ago", (14, y0 + 26), 0.52, (180, 180, 180))
             reason = ", ".join(rec.flags[:2])
             _text(img, f"LOST / FLAGGED: {reason}", (14, y0 + 52), 0.5, (70, 70, 240))
+        if self.ball is not None:
+            x, y, z = self.ball
+            _text(img, f"ball X {x:4.2f}  Z {z:4.2f}  height {y:4.2f} m", (14, y0 + 76), 0.52,
+                  BALL)
+        elif self.ball_trail:
+            _text(img, "ball: not seen", (14, y0 + 76), 0.52, (150, 150, 150))
 
 
 def trajectory(recs, path, ppm=70, every=60):

@@ -66,6 +66,41 @@ if rec.ok:
 - **While flagged:** the last good position is shown in grey with how long ago it was, the
   rejected estimate as a red ring, and the reason.
 
+### Robot and ball together: `play`
+
+```
+uv run python -m courtloc play <take> --rig config/2026-10-16/rig.json \
+    --court config/2026-10-16/court.json --start 2300 --stop 9220 [--detector detector.pt]
+```
+
+`play` writes `play.mp4`, the same view as `--video` plus the ball:
+
+- **In both cameras:** the ball circled, with its recent path.
+- **On the court panel:** the ball's position and a short trail, both coloured by height (yellow
+  low, red high), and the ball's X, Z and height.
+
+It also writes `ball.csv`, with the ball per frame pair: world position, pixel position in each
+camera, and track id.
+
+The ball comes from the ball tracker in `tracking/balltrack`, with its code used as it is:
+motion-blob detection, stereo matching and triangulation, and the online tracker. The tracker was
+built for cameras that stand still, which the robot's don't. So `courtloc/ball.py` first warps
+the neighbouring frames into the current view, using the localizer's camera poses and the
+court's walls and floor:
+
+- Every pixel's ray is followed to the surface it lands on, then into the other frame.
+- What's left in the frame differences is what really moves (ball, players).
+- Things seen through the glass back wall aren't on any surface and don't warp right. The robot
+  isn't meant to face it.
+
+Detection runs without a trained model by default. It finds the ball against the front wall well,
+but sometimes takes a shoe or a hip for it. `--detector` swaps in the ball tracker's trained
+heatmap network (`detector.pt` from `train-detector`; needs torch, so install the tracking
+package), on the same warped frames.
+
+The ball finder works 40 frames (a third of a second) behind the localizer: it needs frames on
+both sides for its background. So the first 40 frames of a run have no ball.
+
 `poses.csv` has one row per frame pair:
 
 - `x y z`: rig midpoint between the two cameras, in metres.
