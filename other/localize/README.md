@@ -54,6 +54,17 @@ if rec.ok:
     x, y, z = rec.xyz; heading = rec.yaw                # else rec.flags says why
 ```
 
+`--video` writes `overlay.mp4`, which plays in real time (30 fps sampled by timestamp):
+
+- **Left, both cameras:** the fitted court lines over each image, green when the frame passed and
+  red with the reasons when it didn't.
+- **Right, a top-down court (front wall at the top, metre ticks on the edges):**
+  - Current position and heading, with the cameras' field of view.
+  - The last 3 s of trail.
+  - The readout: X and Z in metres, heading, camera height and uncertainty.
+- **While flagged:** the last good position is shown in grey with how long ago it was, the
+  rejected estimate as a red ring, and the reason.
+
 `poses.csv` has one row per frame pair:
 
 - `x y z`: rig midpoint between the two cameras, in metres.

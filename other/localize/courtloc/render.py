@@ -1,5 +1,7 @@
-"""Overlay video: the fitted court lines over both cameras, green when the frame passed, red
-with its flags when it didn't."""
+"""Overlay video: the fitted court lines over both cameras (green when the frame passed, red
+with its flags when it didn't), and beside them a top-down court with the robot's estimate."""
+from collections import deque
+
 import cv2
 import numpy as np
 
@@ -14,7 +16,9 @@ def draw(img, lens, R, t, color, crt=None):
     return out
 
 
-def frame(imgs, lenses, rig, rec, crt=None):
+def frame(imgs, lenses, rig, rec, crt=None, panel=None):
+    """One video frame: both camera views with the fitted lines, then `panel` (a CourtPanel
+    image) if given."""
     color = (0, 220, 0) if rec.ok else (0, 0, 255)
     tiles = []
     for k, (img, lens) in enumerate(zip(imgs, lenses)):
@@ -23,16 +27,128 @@ def frame(imgs, lenses, rig, rec, crt=None):
             out = draw(img, lens, *rig.cam(k, rec.R, rec.t_vec), color, crt)
         tiles.append(out)
     out = np.hstack(tiles)
-    x, y, z = rec.xyz
-    txt = (f"pair {rec.pair}  t={rec.t:7.3f}s  {rec.mode}  X={x:5.2f} Y={y:4.2f} Z={z:5.2f} m "
-           f"yaw={rec.yaw:6.1f}  rms={rec.rms_px:4.2f}px  {rec.inliers}/{rec.samples}")
-    cv2.putText(out, txt, (10, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 3, cv2.LINE_AA)
-    cv2.putText(out, txt, (10, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1, cv2.LINE_AA)
+    txt = (f"pair {rec.pair}  t={rec.t:7.3f}s  {rec.mode}  rms={rec.rms_px:4.2f}px  "
+           f"{rec.inliers}/{rec.samples} samples on a line")
+    _text(out, txt, (10, 22), 0.6, (255, 255, 255))
     if rec.flags:
-        f = "FLAGGED: " + ", ".join(rec.flags)
-        cv2.putText(out, f, (10, 48), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 3, cv2.LINE_AA)
-        cv2.putText(out, f, (10, 48), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 1, cv2.LINE_AA)
-    return out
+        _text(out, "FLAGGED: " + ", ".join(rec.flags), (10, 48), 0.6, (0, 0, 255))
+    return out if panel is None else np.hstack([out, panel])
+
+
+def _text(img, s, org, scale, color, thick=1):
+    cv2.putText(img, s, org, cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0), thick + 2, cv2.LINE_AA)
+    cv2.putText(img, s, org, cv2.FONT_HERSHEY_SIMPLEX, scale, color, thick, cv2.LINE_AA)
+
+
+class CourtPanel:
+    """Top-down court (front wall at the top) showing where the robot thinks it is: position,
+    heading, the cameras' field of view, the last few seconds' trail, and the numbers.
+
+    Call update() with every frame's record (so the trail is complete), image() when drawing.
+    """
+    W, H = 420, 600
+    PPM = 44                       # pixels per metre
+    TRAIL_S = 3.0
+    HALF_FOV = 55.0                # degrees either side of the heading (both cameras together)
+
+    def __init__(self):
+        cw = court.WIDTH * self.PPM
+        self.ox, self.oy = (self.W - cw) / 2, 34
+        self.trail = deque()
+        self.last_good = None
+        self.base = self._court()
+
+    def px(self, x, z):
+        return int(round(self.ox + x * self.PPM)), int(round(self.oy + z * self.PPM))
+
+    def _court(self):
+        img = np.full((self.H, self.W, 3), 32, np.uint8)
+        cv2.rectangle(img, self.px(0, 0), self.px(court.WIDTH, court.LENGTH), (205, 222, 232), -1)
+        for name, (a, b) in court.LINES.items():
+            if a[1] == 0 and b[1] == 0:
+                col = (50, 50, 190) if name.startswith("box") else (70, 70, 70)
+                cv2.line(img, self.px(a[0], a[2]), self.px(b[0], b[2]), col, 2, cv2.LINE_AA)
+        cv2.rectangle(img, self.px(0, 0), self.px(court.WIDTH, court.LENGTH), (90, 90, 90), 2)
+        cv2.line(img, self.px(0, 0), self.px(court.WIDTH, 0), (40, 40, 40), 5)
+        # Metre ticks: X along the bottom edge, Z down the left edge.
+        for m in range(0, 7):
+            x, y = self.px(m, court.LENGTH)
+            cv2.line(img, (x, y), (x, y + 5), (200, 200, 200), 1)
+            cv2.putText(img, str(m), (x - 4, y + 17), cv2.FONT_HERSHEY_SIMPLEX, 0.38,
+                        (200, 200, 200), 1, cv2.LINE_AA)
+        for m in range(0, 10):
+            x, y = self.px(0, m)
+            cv2.line(img, (x - 5, y), (x, y), (200, 200, 200), 1)
+            cv2.putText(img, str(m), (x - 16, y + 4), cv2.FONT_HERSHEY_SIMPLEX, 0.38,
+                        (200, 200, 200), 1, cv2.LINE_AA)
+        _text(img, "FRONT WALL", (self.W // 2 - 52, 24), 0.5, (230, 230, 230))
+        # Axis hint: origin is the front-left floor corner.
+        o = self.px(0, 0)
+        cv2.arrowedLine(img, (o[0] + 6, o[1] + 8), (o[0] + 40, o[1] + 8), (230, 230, 230), 1,
+                        cv2.LINE_AA, tipLength=0.25)
+        cv2.arrowedLine(img, (o[0] + 6, o[1] + 8), (o[0] + 6, o[1] + 42), (230, 230, 230), 1,
+                        cv2.LINE_AA, tipLength=0.25)
+        _text(img, "X", (o[0] + 43, o[1] + 13), 0.4, (40, 40, 40))
+        _text(img, "Z", (o[0] + 2, o[1] + 56), 0.4, (40, 40, 40))
+        return img
+
+    def update(self, rec):
+        if rec.ok:
+            self.trail.append((rec.t, rec.xyz[0], rec.xyz[2]))
+            self.last_good = rec
+        while self.trail and rec.t - self.trail[0][0] > self.TRAIL_S:
+            self.trail.popleft()
+
+    def image(self, rec):
+        img = self.base.copy()
+        pts = list(self.trail)
+        for i in range(1, len(pts)):
+            f = i / len(pts)                      # older -> fainter
+            col = tuple(int(c * f + 205 * (1 - f)) for c in (40, 160, 40))
+            cv2.line(img, self.px(*pts[i - 1][1:]), self.px(*pts[i][1:]), col, 2, cv2.LINE_AA)
+        if rec.ok:
+            self._robot(img, rec, (30, 190, 30), fill=True)
+        else:
+            if self.last_good is not None:
+                self._robot(img, self.last_good, (150, 150, 150), fill=True)
+            if np.isfinite(rec.xyz[0]):
+                self._robot(img, rec, (40, 40, 230), fill=False)
+        self._readout(img, rec)
+        return img
+
+    def _robot(self, img, rec, col, fill):
+        x, z, yaw = rec.xyz[0], rec.xyz[2], np.radians(rec.yaw)
+        c = self.px(x, z)
+        if fill:
+            # Field of view: a light wedge 1.5 m long.
+            wedge = [c] + [self.px(x + 1.5 * np.sin(yaw + a), z - 1.5 * np.cos(yaw + a))
+                           for a in np.radians(np.linspace(-self.HALF_FOV, self.HALF_FOV, 12))]
+            over = img.copy()
+            cv2.fillPoly(over, [np.array(wedge, np.int32)], col)
+            cv2.addWeighted(over, 0.18, img, 0.82, 0, dst=img)
+        tip = self.px(x + 0.55 * np.sin(yaw), z - 0.55 * np.cos(yaw))
+        cv2.arrowedLine(img, c, tip, col, 2, cv2.LINE_AA, tipLength=0.35)
+        cv2.circle(img, c, 7, col, -1 if fill else 2, cv2.LINE_AA)
+        cv2.circle(img, c, 7, (20, 20, 20), 1, cv2.LINE_AA)
+
+    def _readout(self, img, rec):
+        y0 = int(self.oy + court.LENGTH * self.PPM) + 40
+        if rec.ok:
+            x, y, z = rec.xyz
+            _text(img, f"X {x:5.2f} m   Z {z:5.2f} m", (14, y0), 0.75, (255, 255, 255), 2)
+            _text(img, f"heading {rec.yaw:+6.1f} deg   height {y:4.2f} m", (14, y0 + 28),
+                  0.52, (225, 225, 225))
+            s = 100 * max(rec.sigma[0], rec.sigma[2])
+            _text(img, f"OK   +-{s:.1f} cm   t={rec.t:6.2f}s", (14, y0 + 52), 0.52,
+                  (60, 220, 60))
+        else:
+            g = self.last_good
+            if g is not None:
+                _text(img, f"last good X {g.xyz[0]:5.2f}  Z {g.xyz[2]:5.2f}", (14, y0), 0.6,
+                      (180, 180, 180), 1)
+                _text(img, f"{rec.t - g.t:4.1f} s ago", (14, y0 + 26), 0.52, (180, 180, 180))
+            reason = ", ".join(rec.flags[:2])
+            _text(img, f"LOST / FLAGGED: {reason}", (14, y0 + 52), 0.5, (70, 70, 240))
 
 
 def trajectory(recs, path, ppm=70, every=60):

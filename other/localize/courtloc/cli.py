@@ -2,7 +2,8 @@
 
   calib-rig  stereo extrinsics + nominal height/tilt from court-line fits -> rig.json
   track      pose for every frame pair -> poses.csv, summary.json, trajectory.png
-             (and overlay.mp4 with --video)
+             (and with --video, overlay.mp4: the fitted lines on both cameras beside a
+             top-down court showing the robot's position, heading and coordinates, in real time)
   survey     where this court's lines really are, from tracked takes -> court.json
 
 Typical first session on a court: calib-rig on a still take with floor lines in view, track,
@@ -21,6 +22,7 @@ import numpy as np
 
 from .pose import Rig
 
+VIDEO_FPS = 30
 FIELDS = ["pair", "t", "ok", "mode", "flags", "x", "y", "z", "yaw", "pitch", "roll",
           "sx", "sy", "sz", "rms_px", "inliers", "samples", "support", "mirror_ratio", "ms",
           "lines"]
@@ -187,9 +189,11 @@ def main(argv=None):
     writer = None
     if a.video:
         import cv2
-        from .render import frame
-        writer = cv2.VideoWriter(str(out / "overlay.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), 30,
-                                 (1920, 600))
+        from .render import CourtPanel, frame
+        panel = CourtPanel()
+        writer = cv2.VideoWriter(str(out / "overlay.mp4"), cv2.VideoWriter_fourcc(*"mp4v"),
+                                 VIDEO_FPS, (1920 + CourtPanel.W, 600))
+        next_t = None
     recs = []
     with open(out / "poses.csv", "w", newline="") as fh:
         w = csv.DictWriter(fh, FIELDS)
@@ -198,8 +202,14 @@ def main(argv=None):
             r = trk.step(pair, take.pair_time(pair), [a0, a1])
             recs.append(r)
             w.writerow(_row(r))
-            if writer is not None and (pair % (4 * a.step) == 0 or not r.ok):
-                writer.write(frame([a0, a1], lenses, rig, r, crt))
+            if writer is not None:
+                panel.update(r)
+                # Sample by timestamp so the video plays in real time (pairs aren't evenly
+                # spaced: each camera drops frames).
+                if next_t is None or r.t >= next_t:
+                    writer.write(frame([a0, a1], lenses, rig, r, crt, panel.image(r)))
+                    next_t = (next_t or r.t) + 1 / VIDEO_FPS
+                    next_t = max(next_t, r.t)
             if pair % 500 == 0:
                 print(f"pair {pair}/{len(take.pairs)}: {'ok' if r.ok else r.flags} "
                       f"X={r.xyz[0]:.2f} Z={r.xyz[2]:.2f} yaw={r.yaw:.1f}", file=sys.stderr)
