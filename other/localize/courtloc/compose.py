@@ -26,6 +26,7 @@ from balltrack.stereo import in_court, triangulate   # noqa: E402
 
 VIDEO_FPS = 30
 MATCH_MS = 6.0            # a SquashBot sample belongs to the frame whose timestamp it's within
+MAX_GAP_MS = 40.0         # interpolate between samples at most this far apart
 MAX_REPROJ_PX = 10.0      # worse than this, the two cameras' balls aren't the same point
 TRAIL = 30
 FIELDS = ["pair", "t", "seen0", "seen1", "measured", "x", "y", "z", "reproj_px"]
@@ -41,14 +42,21 @@ class PixelTrack:
         self.det = np.array([bool(x[3]) for x in s])
 
     def at(self, t_ms):
-        """(u, v, detected) of the sample at this frame's time, or None."""
+        """(u, v, detected) at this frame's time, or None. SquashBot skips frames that barely
+        differ from the last one, so between two samples up to MAX_GAP_MS apart the position
+        is interpolated (detected only if both are)."""
         if not len(self.t):
             return None
         i = int(np.clip(np.searchsorted(self.t, t_ms), 1, len(self.t) - 1))
-        i = i - 1 if abs(self.t[i - 1] - t_ms) <= abs(self.t[i] - t_ms) else i
-        if abs(self.t[i] - t_ms) > MATCH_MS:
-            return None
-        return float(self.uv[i, 0]), float(self.uv[i, 1]), bool(self.det[i])
+        j = i - 1 if abs(self.t[i - 1] - t_ms) <= abs(self.t[i] - t_ms) else i
+        if abs(self.t[j] - t_ms) <= MATCH_MS:
+            return float(self.uv[j, 0]), float(self.uv[j, 1]), bool(self.det[j])
+        a, b = i - 1, i
+        if self.t[a] <= t_ms <= self.t[b] and self.t[b] - self.t[a] <= MAX_GAP_MS:
+            f = (t_ms - self.t[a]) / (self.t[b] - self.t[a])
+            u, v = (1 - f) * self.uv[a] + f * self.uv[b]
+            return float(u), float(v), bool(self.det[a] and self.det[b])
+        return None
 
 
 def compose(take, rig, nominal, crt, tracks, out, start_s, end_s, corners=True, log=print):
