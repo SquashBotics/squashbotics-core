@@ -173,10 +173,14 @@ def main(argv=None):
     s.add_argument("--end-s", type=float, required=True)
     s.add_argument("--device", default="cpu", help="cpu or cuda")
     s.add_argument("--out", help="default: <take>/squashbot")
-    s = sub.add_parser("compose", help="robot position + SquashBot's ball -> compose.mp4")
+    s = sub.add_parser("compose", help="robot position + the ball (SquashBot or balltrack) -> compose.mp4")
     s.add_argument("take")
-    s.add_argument("--squashbot", nargs=2, required=True, metavar=("CAM0_PKL", "CAM1_PKL"),
+    g = s.add_mutually_exclusive_group(required=True)
+    g.add_argument("--squashbot", nargs=2, metavar=("CAM0_PKL", "CAM1_PKL"),
                    help="tracks from squashbot-track")
+    g.add_argument("--balltrack", help="a balltrack take of the same frames (detect, track, "
+                                       "optionally fit already run), e.g. a paired subset")
+    s.add_argument("--segment", help="the balltrack take's segment")
     s.add_argument("--start-s", type=float, required=True)
     s.add_argument("--end-s", type=float, required=True)
     s.add_argument("--rig", help="rig.json (default: <take>/localize/rig.json)")

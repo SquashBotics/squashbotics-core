@@ -1,5 +1,5 @@
 """One video from two trackers: the robot's pose from this package and the ball from SquashBot
-(github.com/srbteam/squashbot), `python -m courtloc compose`.
+(github.com/srbteam/squashbot) or from the ball tracker (tracking/balltrack), `python -m courtloc compose`.
 
 SquashBot tracks the ball in each camera on its own: its CNN detector, trajectory linker and
 Kalman smoothing (final_tracker.per_view_track) give a pixel track per camera, which is what it's
@@ -12,6 +12,7 @@ import json
 import pickle
 import sys
 from collections import deque
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -21,7 +22,7 @@ from .calib import masks_for
 from .render import CourtPanel, frame
 from .track import Tracker
 
-sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[3] / "tracking"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tracking"))
 from balltrack.stereo import in_court, triangulate   # noqa: E402
 
 VIDEO_FPS = 30
@@ -59,7 +60,32 @@ class PixelTrack:
         return None
 
 
-def compose(take, rig, nominal, crt, tracks, out, start_s, end_s, corners=True, log=print):
+def load_balltrack(take_dir, segment=None):
+    """The ball tracker's own results for a balltrack take (tracking/balltrack: detect, track
+    and optionally fit, run unmodified), keyed by cam0 frame index so they line up with this
+    package's frame pairs: {cam0 frame: (X in this frame, (u0, v0), (u1, v1), fitted)}.
+    The physics fit's position is used where the fit covers the frame, else the tracker's."""
+    out = take_dir / "track" / segment if segment else take_dir / "track"
+    tracked = json.loads((out / "tracked_net.json").read_text())["stereo"]
+    fitted = out / "fitted_net.json"
+    fitted = json.loads(fitted.read_text())["frames"] if fitted.is_file() else {}
+    with open(take_dir / "synced_frames.csv", newline="") as f:
+        cam0 = {int(r["pair"]): int(r["cam0_frame"]) for r in csv.DictReader(f)}
+    balls = {}
+    for k, v in tracked.items():
+        fit = fitted.get(k)
+        if v is None and fit is None:
+            continue
+        X = fit["X"] if fit else v["X"]
+        px = (tuple(v["cam0"]), tuple(v["cam1"])) if v is not None else (None, None)
+        balls[cam0[int(k)]] = (from_ball_frame(X).tolist(), *px, fit is not None)
+    return balls
+
+
+def compose(take, rig, nominal, crt, tracks, out, start_s, end_s, corners=True, log=print,
+            balls=None):
+    """tracks: SquashBot's per-camera pixel tracks, triangulated here with the localizer's
+    poses; or balls: the ball tracker's 3D results (load_balltrack), used as they are."""
     lenses = [take.lens(0), take.lens(1)]
     trk = Tracker(lenses, rig, masks_for(take), nominal, court=crt, corners=corners)
     panel = CourtPanel()
@@ -79,9 +105,19 @@ def compose(take, rig, nominal, crt, tracks, out, start_s, end_s, corners=True, 
         for pair, a0, a1 in take.frames(p0, p1):
             t = take.pair_time(pair)
             rec = trk.step(pair, t, [a0, a1])
-            seen = [tracks[c].at(take.times[c][take.pairs[pair, c]] / 1e6) for c in (0, 1)]
             X, err, measured = None, None, False
-            if seen[0] and seen[1] and rec.R is not None:
+            if balls is not None:
+                b = balls.get(int(take.pairs[pair, 0]))
+                seen = [None, None]
+                if b is not None:
+                    X, measured = b[0], b[3]
+                    seen = [None if b[1 + c] is None else (*b[1 + c], True) for c in (0, 1)]
+                    stats["ball_in_both"] += b[1] is not None
+                    stats["ball_3d"] += 1
+                    stats["ball_3d_measured"] += measured
+            else:
+                seen = [tracks[c].at(take.times[c][take.pairs[pair, c]] / 1e6) for c in (0, 1)]
+            if balls is None and seen[0] and seen[1] and rec.R is not None:
                 stats["ball_in_both"] += 1
                 cams = [to_ball_camera(lenses[c], *rig.cam(c, rec.R, rec.t_vec)) for c in (0, 1)]
                 Xb, errs = triangulate(cams[0], cams[1], seen[0][:2], seen[1][:2])
@@ -118,12 +154,15 @@ def compose(take, rig, nominal, crt, tracks, out, start_s, end_s, corners=True, 
 
 
 def main(a, take, rig, nominal, crt, out):
-    tracks = []
-    for path in a.squashbot:
-        d = pickle.load(open(path, "rb"))
-        tracks.append(PixelTrack(d["samples"]))
+    tracks, balls = [], None
+    if a.balltrack:
+        balls = load_balltrack(Path(a.balltrack), a.segment)
+    else:
+        for path in a.squashbot:
+            d = pickle.load(open(path, "rb"))
+            tracks.append(PixelTrack(d["samples"]))
     s = compose(take, rig, nominal, crt, tracks, out, a.start_s, a.end_s,
-                corners=not a.no_corners, log=lambda m: print(m, file=sys.stderr))
+                corners=not a.no_corners, log=lambda m: print(m, file=sys.stderr), balls=balls)
     print(json.dumps(s, indent=1))
     print(f"wrote {out / 'compose.mp4'} and {out / 'ball3d.csv'}")
     return 0
