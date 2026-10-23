@@ -187,6 +187,14 @@ def main(argv=None):
     s.add_argument("--court", help="court.json from survey (default: regulation lines)")
     s.add_argument("--out", help="output directory (default: <take>/localize)")
     s.add_argument("--no-corners", action="store_true", help="fit the painted lines only")
+    s = sub.add_parser("balltrack-take", help="a stretch where the robot is parked -> a balltrack take")
+    s.add_argument("take")
+    s.add_argument("--from-s", type=float, required=True)
+    s.add_argument("--to-s", type=float, required=True)
+    s.add_argument("--out", required=True, help="new take directory")
+    s.add_argument("--segment", default="P", help="its segment name (default P)")
+    s.add_argument("--rig", help="rig.json (default: <take>/localize/rig.json)")
+    s.add_argument("--court", help="court.json from survey (default: regulation lines)")
     s = sub.add_parser("survey", help="measure this court's line positions -> court.json")
     s.add_argument("take", nargs="+", help="tracked takes (each needs localize/poses.csv)")
     s.add_argument("--rig", required=True, help="rig.json")
@@ -226,6 +234,14 @@ def main(argv=None):
                                             Path(a.out) if a.out else take.dir / "squashbot",
                                             a.device):
             print(f"{path}: {n} samples, {det} detected")
+        return 0
+    if a.cmd == "balltrack-take":
+        from .balltake import balltrack_take
+        rig, nominal = load_rig(a.rig or out / "rig.json")
+        rep = balltrack_take(take, rig, nominal, load_court(a.court) if a.court else None,
+                             a.from_s, a.to_s, Path(a.out), a.segment,
+                             log=lambda m: print(m, file=sys.stderr))
+        print(json.dumps(rep, indent=1))
         return 0
     if a.cmd == "compose":
         from .compose import main as compose_main
