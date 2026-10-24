@@ -22,11 +22,12 @@ TRAIL_PX_FRAMES = 30          # ball pixel trail drawn in the camera views (fram
 BALL_FIELDS = ["pair", "t", "seen", "x", "y", "z", "u0", "v0", "u1", "v1", "track", "value"]
 
 
-def play(take, rig, nominal, crt, out, start=0, stop=None, corners=True, log=print, net=None):
+def play(take, rig, nominal, crt, out, start=0, stop=None, corners=True, log=print, net=None,
+         players=None):
     lenses = [take.lens(0), take.lens(1)]
     masks = masks_for(take)
     trk = Tracker(lenses, rig, masks, nominal, court=crt, corners=corners)
-    finder = BallFinder(lenses, rig, masks, net)
+    finder = BallFinder(lenses, rig, masks, net, players)
     panel = CourtPanel()
     out.mkdir(parents=True, exist_ok=True)
     writer = cv2.VideoWriter(str(out / "play.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), VIDEO_FPS,
@@ -86,12 +87,15 @@ def play(take, rig, nominal, crt, out, start=0, stop=None, corners=True, log=pri
 
 
 def main(a, take, rig, nominal, crt, out):
-    net = None
+    net = players = None
     if a.detector:
         from balltrack.net.infer import NetDetector       # needs torch (the tracking package)
         net = NetDetector(a.detector)
+        if not a.no_players:
+            from balltrack.players import UltralyticsPlayers   # its models/yolo11s-*.pt
+            players = UltralyticsPlayers()
     s = play(take, rig, nominal, crt, out, a.start, a.stop, corners=not a.no_corners,
-             log=lambda m: print(m, file=sys.stderr), net=net)
+             log=lambda m: print(m, file=sys.stderr), net=net, players=players)
     print(json.dumps(s, indent=1))
     print(f"wrote {out / 'play.mp4'} and {out / 'ball.csv'}")
     return 0

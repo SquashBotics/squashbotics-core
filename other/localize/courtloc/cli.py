@@ -164,6 +164,8 @@ def main(argv=None):
     s.add_argument("--no-corners", action="store_true", help="fit the painted lines only")
     s.add_argument("--detector", help="the ball tracker's trained detector.pt (needs torch); "
                                       "default: motion blobs, no model")
+    s.add_argument("--no-players", action="store_true",
+                   help="with --detector: skip the player check (YOLO, the ball tracker's models/)")
     s = sub.add_parser("squashbot-track",
                        help="SquashBot's ball tracking on both cameras -> cam0.pkl, cam1.pkl")
     s.add_argument("take")

@@ -67,3 +67,38 @@ def test_finds_and_places_a_ball_flying_past_a_moving_robot():
             errs.append(np.linalg.norm(np.array(out["X"]) - frames[k][2]))
     assert len(errs) >= 20                              # found nearly every frame once confirmed
     assert np.median(errs) < 0.05
+
+
+def test_a_ball_held_still_stays_out_of_the_background():
+    """The robot drives for 5 s; the last half second a ball is held still in front of it. The
+    nearby frames all show the ball, the keyframes from 1-4 s ago don't."""
+    from courtloc import ball as B
+    ls = lenses()
+    ball = np.array([2.5, 1.0, 3.5])
+    pose_at = lambda k: from_center_ypr((4.0 + 0.0004 * k, 0.62, 7.0 - 0.0003 * k), 5.0 + 0.003 * k, -1.0, 0.5)
+    k_now, k_ball = int(5 * B.FPS), int(4.5 * B.FPS)
+
+    def frame(k):
+        imgs = []
+        for c in (0, 1):
+            Rc, tc = RIG.cam(c, *pose_at(k))
+            img = render(ls[c], Rc, tc)
+            if k >= k_ball:
+                uv, _ = ls[c].project_cam(ball[None] @ Rc.T + tc)
+                cv2.circle(img, tuple(np.round(uv[0]).astype(int)), 5, (25, 25, 25), -1, cv2.LINE_AA)
+            imgs.append(img)
+        return imgs
+
+    finder = BallFinder(ls, RIG, [evidence.vignette_mask([frame(0)[c]]) for c in (0, 1)])
+    for k in range(0, k_now, B.KEY_EVERY):             # only keyframe pairs need to be seen
+        finder.step(k, {0: (frame(k), pose_at(k))})
+    cur = RIG.cam(0, *pose_at(k_now))
+    bg, ok = finder._key_background(0, k_now, cur)
+    uv, _ = ls[0].project_cam(ball[None] @ cur[0].T + cur[1])
+    u, v = np.round(uv[0]).astype(int)
+    empty = render(ls[0], *cur)
+    assert ok[v, u]
+    assert np.abs(bg[v, u].astype(int) - empty[v, u].astype(int)).max() < 20     # court, not ball
+    near = [Warper(ls[0]).warp(frame(k_now + o)[0], cur, RIG.cam(0, *pose_at(k_now + o)))[0]
+            for o in B.BG if o]
+    assert np.median(np.stack(near), axis=0)[v, u].max() < 60                       # the ball

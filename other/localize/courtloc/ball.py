@@ -15,6 +15,8 @@ rackets for the ball now and then; given the ball tracker's trained heatmap netw
 (detector.pt, which lives with the take it was trained on), its peaks replace the blobs.
 """
 import sys
+import warnings
+from collections import deque
 from pathlib import Path
 
 import cv2
@@ -24,17 +26,30 @@ from . import court
 from .camera import MAX_ANGLE_DEG
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tracking"))
+from balltrack.bodies import ball_factor, build_scene        # noqa: E402
 from balltrack.camera import Camera as BallCamera            # noqa: E402
+from balltrack.detect.rerank import KEEP_PAIRS, PAIR_MIN, SHORTLIST   # noqa: E402
 from balltrack.detect.motion import motion_candidates        # noqa: E402
 from balltrack.stereo import match_candidates                # noqa: E402
 from balltrack.track.online import NET, OnlineTracker, Settings   # noqa: E402
 
 STEP = 2                  # difference against frames k-STEP and k+STEP (as the ball tracker)
-BG = (-40, -20, 0, 20, 40)  # frames whose warped median stands in for the empty-court background
+BG = (-40, -20, 0, 20, 40)  # nearby frames whose warped median is the background where keyframes aren't
 HALF = max(STEP, *map(abs, BG))
+# Background from keyframes: a frame pair every KEY_EVERY pairs is kept for KEY_KEEP of them; the
+# background is the median of the ones about KEY_AGES s old, warped into the current view. A ball
+# held or bounced in one place for a few seconds is in few of them, so it stays visible (in the
+# nearby frames it would be part of the background). Pixels fewer than MIN_KEYS of them see use
+# the nearby frames.
+FPS = 114.0
+KEY_EVERY = 29
+KEY_KEEP = 36             # ~9 s
+KEY_AGES = (1.0, 2.0, 4.0, 8.0)
+MIN_KEYS = 3
 GRID = 4                  # px: warps are computed on this grid, then interpolated
 CEILING = 6.0             # m: rays that miss the walls end here
 MAX_STEREO_ERR = 4.0      # px: worst reprojection error of a stereo pair (cameras up to ~2 ms apart)
+PLAYERS_EVERY = 12        # with a player detector: players every this many pairs (they move slowly)
 # Without a trained scorer the stereo values are lower than the re-ranker's ~1.0 for real balls.
 BALL = Settings(spawn_min=0.15, out_min=0.08)
 
@@ -158,13 +173,42 @@ class BallFinder:
     """Per frame pair: ball candidates in each camera, stereo pairs, and the online tracker's
     pick. Feed it windows of frames around the pair (see frames_needed)."""
 
-    def __init__(self, lenses, rig, masks, net=None):
+    def __init__(self, lenses, rig, masks, net=None, players=None):
         """net: the ball tracker's trained heatmap network (balltrack.net.infer.NetDetector) to
-        use instead of motion blobs; it tells the ball from shoes and rackets far better."""
-        self.lenses, self.rig, self.net = lenses, rig, net
+        use instead of motion blobs; it tells the ball from shoes and rackets far better.
+        players: with net, the ball tracker's player detector (balltrack.players), whose bodies
+        and rackets down-weight stereo pairs on them, as in its own detect step."""
+        self.lenses, self.rig, self.net, self.players = lenses, rig, net, players
+        self.scene, self.since_players = None, PLAYERS_EVERY
         self.masks = [m > 0 for m in masks]
         self.warpers = [Warper(l) for l in lenses]
         self.tracker = OnlineTracker(NET if net is not None else BALL)
+        self.keys = deque(maxlen=KEY_KEEP)          # (pair, images, camera-0 pose)
+
+    def _key_background(self, c, k, cur):
+        """(background, pixels it covers) from the keyframes, or (None, None) without enough."""
+        picked = []
+        for age in KEY_AGES:
+            want = k - age * FPS
+            best = min(self.keys, key=lambda e: abs(e[0] - want), default=None)
+            if best is not None and abs(best[0] - want) <= KEY_EVERY and all(best is not p for p in picked):
+                picked.append(best)
+        if len(picked) < MIN_KEYS:
+            return None, None
+        stack, valid = [], []
+        for _, imgs, pose in picked:
+            w, v = self.warpers[c].warp(imgs[c], cur, self.rig.cam(c, *pose), self.masks[c])
+            stack.append(w)
+            valid.append(v)
+        valid = np.stack(valid)
+        n = valid.sum(0)
+        x = np.stack(stack).astype(np.float32)
+        x[~valid] = np.nan
+        with np.errstate(invalid="ignore"), warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)       # all-NaN pixels: filled below
+            bg = np.nanmedian(x, axis=0)
+        ok = n >= MIN_KEYS
+        return np.nan_to_num(bg).astype(np.uint8), ok
 
     @staticmethod
     def offsets():
@@ -183,7 +227,11 @@ class BallFinder:
         for c in (0, 1):
             cur = self.rig.cam(c, *pose0)
             warped, mask = {}, self.masks[c].copy()
+            key_bg, key_ok = self._key_background(c, k, cur)
+            need_near = key_bg is None or not key_ok[self.masks[c]].all()
             for o in self.offsets():
+                if o not in (-STEP, STEP) and not need_near:
+                    continue
                 imgs, pose = window.get(o, (None, None))
                 if imgs is None or pose is None or not plausible(pose0, pose, abs(o)):
                     continue
@@ -198,10 +246,13 @@ class BallFinder:
             # Background: the median of the frames around, the current one only if they're
             # missing (near the start or end of a clip). Standing in the current frame for
             # missing ones would put the ball itself into the background.
-            bg_frames = [warped[o] for o in BG if o and o in warped] or [imgs0[c]]
-            if len(bg_frames) == 2:
-                bg_frames.append(imgs0[c])
-            bg = np.median(np.stack(bg_frames), axis=0).astype(np.uint8)
+            if need_near:
+                bg_frames = [warped[o] for o in BG if o and o in warped] or [imgs0[c]]
+                if len(bg_frames) == 2:
+                    bg_frames.append(imgs0[c])
+                bg = np.median(np.stack(bg_frames), axis=0).astype(np.uint8)
+            if key_bg is not None:
+                bg = key_bg if not need_near else np.where(key_ok[..., None], key_bg, bg)
             if self.net is not None:
                 cands.append(self.net.detect(warped[-STEP], imgs0[c], warped[STEP], bg,
                                              mask.astype(np.float32), k=5))
@@ -209,16 +260,32 @@ class BallFinder:
                 cands.append(motion_candidates(warped[-STEP], imgs0[c], warped[STEP], bg, mask,
                                                k=8))
             cams.append(to_ball_camera(self.lenses[c], *cur))
+        if self.net is not None and self.players is not None and len(cams) == 2:
+            if self.since_players >= PLAYERS_EVERY:
+                fp = [self.players.detect(imgs0[c]) for c in (0, 1)]
+                self.scene = build_scene(fp[0], fp[1], cams[0], cams[1])
+                self.since_players = 0
+            self.since_players += 1
         pairs = []
-        for m in match_candidates(cands[0], cands[1], cams[0], cams[1], max_err=MAX_STEREO_ERR):
-            a, b = cands[0][m["i"]], cands[1][m["j"]]
-            if self.net is not None:
-                value = float(a[2] * b[2])                 # both cameras' ball probability
-            else:
+        if self.net is not None:
+            # As the ball tracker's detect: P0 * P1 * player factor, the best KEEP_PAIRS >= PAIR_MIN.
+            c0, c1 = (sorted(cands[c], key=lambda x: -x[2])[:SHORTLIST] for c in (0, 1))
+            for m in match_candidates(c0, c1, cams[0], cams[1], max_err=MAX_STEREO_ERR):
+                a, b = c0[m["i"]], c1[m["j"]]
+                f = 1.0 if self.scene is None else float(ball_factor(
+                    self.scene, np.asarray(m["X"]), {"cam0": a[:2], "cam1": b[:2]}))
+                pairs.append({"cam0": list(a[:2]), "cam1": list(b[:2]), "X": m["X"],
+                              "value": float(a[2] * b[2]) * f})
+            pairs = sorted((p for p in pairs if p["value"] >= PAIR_MIN), key=lambda p: -p["value"])[:KEEP_PAIRS]
+        else:
+            for m in match_candidates(cands[0], cands[1], cams[0], cams[1], max_err=MAX_STEREO_ERR):
+                a, b = cands[0][m["i"]], cands[1][m["j"]]
                 motion = min(a[2], b[2])
                 value = float(np.exp(-m["err"] / 2.0) * np.clip(motion / 40.0, 0.2, 1.0))
-            pairs.append({"cam0": list(a[:2]), "cam1": list(b[:2]), "X": m["X"], "value": value})
+                pairs.append({"cam0": list(a[:2]), "cam1": list(b[:2]), "X": m["X"], "value": value})
         out = self.tracker.step(k, pairs)
         if out is not None:
             out = dict(out, X=from_ball_frame(out["X"]).tolist())
+        if k % KEY_EVERY == 0:
+            self.keys.append((k, imgs0, pose0))
         return out, cands
