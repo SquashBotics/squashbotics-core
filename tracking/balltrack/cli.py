@@ -54,6 +54,12 @@ def main(argv=None):
                    help="draw the physics fit (fitted_*.json for the --input); default output neural-fitted")
     s.add_argument("--predict", action="store_true",
                    help="draw the live predictions (predictions_*.json); default output neural-predicted")
+    s = sub.add_parser("live", help="the live (real-time) pipeline over a take -> tracked_live, "
+                                    "with timings and agreement with tracked_net")
+    s.add_argument("take")
+    s.add_argument("--first", type=int)
+    s.add_argument("--no-players", action="store_true")
+    s.add_argument("--fp32", action="store_true", help="full precision even on a GPU")
     s = sub.add_parser("track", help="causal tracker over detections -> tracked")
     s.add_argument("take")
     s.add_argument("--input", default="detections_net",
@@ -213,6 +219,28 @@ def main(argv=None):
                       f"{conf(st['p_normal'])} otherwise)  labelled frames: on the ball "
                       f"{acc['hit']}/{acc['visible']}, no guess when no ball {acc['quiet']}/{acc['invisible']}")
             print(f"wrote {take.out_dir / (name + '.json')}")
+        elif a.cmd == "live":
+            from .detect.run import stability
+            import numpy as np
+            from .live import run_take
+            res, rep = run_take(take, a.first, not a.no_players, False if a.fp32 else None)
+            k0 = min(res)
+            (take.out_dir / "tracked_live.json").write_text(json.dumps(
+                {"k0": k0, "k1": max(res) + 1, "stereo": {str(k): v for k, v in res.items()}, "timing": rep}))
+            print(json.dumps(rep, indent=1))
+            st = stability(res)
+            print(f"live: guesses {sum(v is not None for v in res.values())}/{len(res)}, "
+                  f"jumps >80 px {st['jumps']}, one-frame excursions {st['excursions']}")
+            ref = take.out_dir / "tracked_net.json"
+            if ref.is_file():
+                off = {int(k): v for k, v in json.loads(ref.read_text())["stereo"].items()}
+                ks = [k for k in res if k in off]
+                both = [k for k in ks if res[k] and off[k]]
+                near = sum(max(np.hypot(*np.subtract(res[k][c], off[k][c])) for c in CAMS) <= 3 for k in both)
+                print(f"vs offline tracked_net over {len(ks)} pairs: both have a ball {len(both)}, "
+                      f"same ball (<= 3 px) {near}; offline only {sum(1 for k in ks if off[k] and not res[k])}, "
+                      f"live only {sum(1 for k in ks if res[k] and not off[k])}")
+            print(f"wrote {take.out_dir / 'tracked_live.json'}")
         elif a.cmd == "physics-params":
             from .predict.params import physics_params
             names = a.segments or [s for s in (take.segments() if take.segments_path.is_file() else {})
