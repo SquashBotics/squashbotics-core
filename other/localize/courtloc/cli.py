@@ -251,8 +251,8 @@ def main(argv=None):
             print(f"{path}: {n} samples, {det} detected")
         return 0
     if a.cmd == "live":
+        from .live import run                     # (puts the ball tracker on the path)
         from balltrack.net.infer import NetDetector
-        from .live import run
         rig, nominal = load_rig(a.rig or out / "rig.json")
         players = None
         if not a.no_players:
