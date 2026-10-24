@@ -215,6 +215,14 @@ class LiveBall:
     def _end(self, k, images, extra, ball):
         """After frame k. (A moving rig keeps keyframes here.)"""
 
+    def _filter(self, k, pairs):
+        """Stereo pairs for the tracker. (A moving rig drops fixtures here.)"""
+        return pairs
+
+    def _vet(self, k, ball):
+        """The tracker's ball, or None to show nothing. (A moving rig rejects fixtures here.)"""
+        return ball
+
     @staticmethod
     def _unpaired(k, cands, s):
         """Leads: candidates at least LEAD_MIN strong that no stereo pair uses."""
@@ -279,7 +287,7 @@ class LiveBall:
                             key=lambda l: (-l[0], -l[4]))[:MAX_LEADS]
         tm["pair"] += time.perf_counter() - t0
         t0 = time.perf_counter()
-        out = self.tracker.step(kj, s["pairs"])
+        out = self._vet(kj, self.tracker.step(kj, self._filter(kj, s["pairs"])))
         if out is not None:
             u, v = out["cam0"]
             self.history += [x0 + EDGE <= u < x1 - EDGE and y0 + EDGE <= v < y1 - EDGE

@@ -10,6 +10,13 @@ for cameras that never move. Here the cameras move, so for each crop:
   likewise; where fewer than MIN_KEYS cover a pixel, frames NEAR pairs back stand in. Only the
   past is used.
 
+Warping resamples, so a small mark on the floor or a wall can differ from its warped background,
+look like a ball and, being a real point, pair in stereo. Unlike a ball it stays put in the court
+while the robot moves, on a surface: a track that stays within FIXTURE_M for FIXTURE_FRAMES on a
+surface is a fixture. It isn't shown, and later pairs within FIXTURE_M of it are dropped. A
+track isn't shown while it has stayed that still on a surface since it began (a ball in play
+moves centimetres a frame, so a real bounce is never held back).
+
 The cameras of each pair come from the localizer, which runs its full fit every POSE_EVERY pairs
 and its constant-velocity prediction in between (the robot moves millimetres per pair).
 
@@ -20,7 +27,6 @@ import csv
 import json
 import sys
 import time
-import warnings
 from collections import deque
 from pathlib import Path
 
@@ -32,10 +38,33 @@ from .track import Tracker
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tracking"))
 from balltrack.live import STEP, LiveBall      # noqa: E402
+from balltrack.court import LENGTH, WIDTH        # noqa: E402
 from balltrack.net.data import make_input       # noqa: E402
 
+FIXTURE_M = 0.03         # a track this still (m)...
+FIXTURE_FRAMES = 6       # ...this many frames...
+SURFACE_M = 0.06         # ...this close to the floor or a wall is a fixture, not a ball
 POSE_EVERY = 4            # the localizer's full fit every this many pairs, its prediction between
 NEAR = (60, 40, 20)       # pairs back: the background where keyframes don't reach
+
+
+def _valid_median(x, ok):
+    """Per-pixel median of x (n, h, w, 3) over the n where ok (n, h, w); 0 where none are.
+    (np.nanmedian is ~10x slower.)"""
+    x = np.where(ok[..., None], x.astype(np.float32), np.inf)
+    x.sort(axis=0)
+    n = ok.sum(0)[None, ..., None]
+    lo = np.take_along_axis(x, np.maximum((n - 1) // 2, 0), axis=0)[0]
+    hi = np.take_along_axis(x, np.maximum(n // 2, 0), axis=0)[0]
+    out = np.where(n[0] > 0, (lo + hi) / 2, 0)
+    return np.nan_to_num(out, posinf=0).astype(np.uint8)
+
+
+def _on_surface(X):
+    """X (the ball tracker's frame: z up, y toward the front wall) within SURFACE_M of the floor
+    or a wall."""
+    x, y, z = X
+    return min(z, x, WIDTH - x, y, LENGTH - y) < SURFACE_M
 
 
 class LiveRobot(LiveBall):
@@ -50,6 +79,8 @@ class LiveRobot(LiveBall):
         super().__init__({}, dummy, net, players, half)
         self.mask = {f"cam{c}": self.vmask[c].astype(np.float32) for c in (0, 1)}
         self.timing["warp"] = 0.0
+        self.track_X, self.fixtures = {}, []
+        self.bg_cache, self.bg_key = None, None           # recent X per track id; fixture points
 
     # -- per frame ------------------------------------------------------------------------
     def _begin(self, k, images, pose):
@@ -57,16 +88,47 @@ class LiveRobot(LiveBall):
             return False
         self.pose = pose
         self.cams = {f"cam{c}": to_ball_camera(self.lenses[c], *self.rig.cam(c, *pose)) for c in (0, 1)}
-        ages = [k - a * FPS for a in KEY_AGES]
-        picked = []
-        for want in ages:
-            best = min(self.keys, key=lambda e: abs(e[0] - want), default=None)
-            if best is not None and abs(best[0] - want) <= KEY_EVERY and all(best is not p for p in picked):
-                picked.append(best)
+        # The keyframes about KEY_AGES old, counted back from the newest: the set changes only when
+        # a keyframe is added (so the background is recomputed once per KEY_EVERY pairs).
+        back = [round(a * FPS / KEY_EVERY) for a in KEY_AGES]
+        picked = [self.keys[-b] for b in back if b <= len(self.keys)]
         self.picked = picked if len(picked) >= MIN_KEYS else []
         near = {e[0]: e for e in self.past}
         self.near = [near[k - n] for n in NEAR if k - n in near]
+        key = tuple(p[0] for p in self.picked)
+        if key and key != self.bg_key:
+            # The keyframes changed (every KEY_EVERY pairs): their median once, whole frame, in
+            # this view; each crop then warps just that one image.
+            t0 = time.perf_counter()
+            full = (0, 0, self.W, self.H)
+            self.bg_cache = {}
+            for ci in (0, 1):
+                cur = self.rig.cam(ci, *pose)
+                warp = lambda img, ps, ci=ci, cur=cur: self.warpers[ci].warp_box(
+                    img[f"cam{ci}"], cur, self.rig.cam(ci, *ps), full, self.vmask[ci])
+                self.bg_cache[ci] = (self._median(warp), cur)
+            self.bg_key = key
+            self.timing["warp"] += time.perf_counter() - t0
+        elif not key:
+            self.bg_cache, self.bg_key = None, None
         return True
+
+    def _filter(self, k, pairs):
+        return [p for p in pairs if not any(np.linalg.norm(np.subtract(p["X"], f)) < FIXTURE_M
+                                            for f in self.fixtures)]
+
+    def _vet(self, k, ball):
+        if ball is None:
+            return None
+        xs = self.track_X.setdefault(ball["track"], [])
+        if len(xs) <= FIXTURE_FRAMES:                   # (a track is judged on its first frames)
+            xs.append(np.asarray(ball["X"], float))
+        m = np.median(np.array(xs), axis=0)
+        if max(np.linalg.norm(x - m) for x in xs) < FIXTURE_M and _on_surface(m):
+            if len(xs) >= FIXTURE_FRAMES:
+                self.fixtures.append(m)
+            return None                    # still on a surface so far: not shown (yet)
+        return ball
 
     def _end(self, k, images, pose, ball):
         if pose is not None and k % KEY_EVERY == 0:
@@ -89,27 +151,32 @@ class LiveRobot(LiveBall):
         return make_input(p, cur_img[c][y0:y1, x0:x1], n, bg), mask.astype(np.float32)
 
     def _background(self, ci, c, box, cur, warp):
-        """Median of the keyframes (and where they don't reach, the near past) for the box."""
+        """The box's background: the cached keyframe median warped into this view, or before
+        there are keyframes, the near past's median for the box."""
         x0, y0, x1, y1 = box
-        src = self.picked or self.near
-        if not src:
+        if self.bg_cache:
+            img, src = self.bg_cache[ci]
+            return self.warpers[ci].warp_box(img, cur, src, box)[0]
+        if not self.near:
             return np.zeros((y1 - y0, x1 - x0, 3), np.uint8)
+        return self._median(warp)
+
+    def _median(self, warp):
+        """Median of the picked keyframes warped by `warp` (where fewer than MIN_KEYS reach, the
+        near past's), or of the near past's when there are no keyframes."""
+        src = self.picked or self.near
         stack, valid = [], []
         for _, imgs, pose in src:
             w, v = warp(imgs, pose)
             stack.append(w)
             valid.append(np.ones(w.shape[:2], bool) if v is None else v)
-        x = np.stack(stack).astype(np.float32)
         ok = np.stack(valid)
-        x[~ok] = np.nan
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", RuntimeWarning)
-            bg = np.nanmedian(x, axis=0)
+        bg = _valid_median(np.stack(stack), ok)
         holes = ok.sum(0) < (MIN_KEYS if self.picked else 1)
         if self.picked and holes.any() and self.near:
             nx = np.stack([warp(imgs, pose)[0] for _, imgs, pose in self.near]).astype(np.float32)
             bg[holes] = np.median(nx, axis=0)[holes]
-        return np.nan_to_num(bg).astype(np.uint8)
+        return bg
 
     def push_pair(self, k, images, pose):
         """images: {cam: BGR}; pose: camera-0 (R, t) or None. Returns push()'s result."""
