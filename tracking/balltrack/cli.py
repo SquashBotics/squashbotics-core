@@ -21,6 +21,13 @@ def main(argv=None):
     s.add_argument("take")
     s.add_argument("--n", type=int, default=2000, help="frames to sample")
     s.add_argument("--seed", type=int, default=0)
+    s = sub.add_parser("train-multi", help="train the ball network on several takes' labels "
+                                           "(optionally from an existing detector) -> --out")
+    s.add_argument("take", help="the first take (with --segment); more with --also")
+    s.add_argument("--also", nargs="*", default=[], metavar="TAKE[:SEGMENT]", help="more labelled takes")
+    s.add_argument("--init", help="detector.pt to start from (fine-tune)")
+    s.add_argument("--out", required=True, help="where to save the best model")
+    s.add_argument("--epochs", type=int, default=12)
     s = sub.add_parser("pick-frames", help="clips worth labelling: where the detector goes wrong "
                                            "(after detect, track, fit) -> labels/frames.json")
     s.add_argument("take")
@@ -224,6 +231,13 @@ def main(argv=None):
                       f"{conf(st['p_normal'])} otherwise)  labelled frames: on the ball "
                       f"{acc['hit']}/{acc['visible']}, no guess when no ball {acc['quiet']}/{acc['invisible']}")
             print(f"wrote {take.out_dir / (name + '.json')}")
+        elif a.cmd == "train-multi":
+            from pathlib import Path
+            from .net.multi import train_multi
+            takes = [take] + [Take(*(x.split(":", 1) if ":" in x else (x, None))) for x in a.also]
+            r = train_multi(takes, Path(a.out), init=a.init, epochs=a.epochs)
+            b = r["best"]
+            print(f"best: epoch {b['epoch']}, worst take's held-out score {b['worst']:.3f} -> {a.out}")
         elif a.cmd == "pick-frames":
             from .label.pick import pick, write
             clips, ev = pick(take, a.n, seed=a.seed)
