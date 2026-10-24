@@ -151,6 +151,34 @@ class Warper:
         up = lambda m: cv2.remap(m, *self.fine, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
         return up(mx), up(my)
 
+    def warp_box(self, img, cur, src, box, src_mask=None):
+        """warp() for only the pixels of box = (x0, y0, x1, y1): (crop, valid crop or None).
+        The work is the box's, not the frame's (for searching a few small windows live)."""
+        x0, y0, x1, y1 = box
+        if still(cur, src):
+            return img[y0:y1, x0:x1], None if src_mask is None else src_mask[y0:y1, x0:x1]
+        gx0, gy0 = x0 // GRID, y0 // GRID
+        gx1, gy1 = min((x1 - 1) // GRID + 2, self.gw), min((y1 - 1) // GRID + 2, self.gh)
+        rays = self.rays.reshape(self.gh, self.gw, 3)[gy0:gy1, gx0:gx1].reshape(-1, 3)
+        R, t = cur
+        P = surface_points(-R.T @ t, rays @ R)
+        Rs, ts = src
+        uv, ok = self.lens.project_cam(np.nan_to_num(P) @ Rs.T + ts)
+        ok &= self.valid.reshape(self.gh, self.gw)[gy0:gy1, gx0:gx1].ravel() & np.isfinite(P[:, 0])
+        uv[~ok] = -1e4
+        h, w = gy1 - gy0, gx1 - gx0
+        fx, fy = np.meshgrid(np.arange(x0, x1, dtype=np.float32) / GRID - gx0,
+                             np.arange(y0, y1, dtype=np.float32) / GRID - gy0)
+        up = lambda m: cv2.remap(m.reshape(h, w).astype(np.float32), fx, fy, cv2.INTER_LINEAR,
+                                 borderMode=cv2.BORDER_REPLICATE)
+        mx, my = up(uv[:, 0]), up(uv[:, 1])
+        out = cv2.remap(img, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
+        valid = None
+        if src_mask is not None:
+            valid = cv2.remap(src_mask.astype(np.uint8), mx, my, cv2.INTER_NEAREST,
+                              borderMode=cv2.BORDER_CONSTANT) > 0
+        return out, valid
+
     def warp(self, img, cur, src, src_mask=None):
         """(img taken at pose src, as seen from pose cur; where that is valid, from src_mask).
         Unchanged when the camera moved less than the localizer's own jitter: resampling would

@@ -102,3 +102,19 @@ def test_a_ball_held_still_stays_out_of_the_background():
     near = [Warper(ls[0]).warp(frame(k_now + o)[0], cur, RIG.cam(0, *pose_at(k_now + o)))[0]
             for o in B.BG if o]
     assert np.median(np.stack(near), axis=0)[v, u].max() < 60                       # the ball
+
+
+def test_warping_a_box_is_the_same_as_cutting_the_warped_frame():
+    lens = lenses()[0]
+    a = from_center_ypr((4.0, 0.62, 7.0), 5.0, -1.0, 0.5)
+    b = from_center_ypr((4.05, 0.62, 6.97), 6.5, -1.0, 0.5)
+    ib = render(lens, *b)
+    mask = evidence.vignette_mask([ib]) > 0
+    w = Warper(lens)
+    full, fvalid = w.warp(ib, a, b, mask)
+    for box in [(208, 120, 336, 248), (3, 0, 131, 128), (704, 344, 960, 600)]:
+        x0, y0, x1, y1 = box
+        crop, valid = w.warp_box(ib, a, b, box, mask)
+        assert crop.shape[:2] == (y1 - y0, x1 - x0)
+        assert np.abs(crop.astype(int) - full[y0:y1, x0:x1].astype(int)).max() <= 1
+        assert (valid == fvalid[y0:y1, x0:x1]).mean() > 0.999

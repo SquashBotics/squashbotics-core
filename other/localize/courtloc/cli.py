@@ -190,6 +190,15 @@ def main(argv=None):
     s.add_argument("--court", help="court.json from survey (default: regulation lines)")
     s.add_argument("--out", help="output directory (default: <take>/localize)")
     s.add_argument("--no-corners", action="store_true", help="fit the painted lines only")
+    s = sub.add_parser("live", help="the real-time pipeline for a moving robot: pose + ball, "
+                                    "searching small crops -> ball.csv, balltrack.json, live.json")
+    s.add_argument("take")
+    s.add_argument("--detector", required=True, help="the ball tracker's trained detector.pt")
+    s.add_argument("--rig", help="rig.json (default: <take>/localize/rig.json)")
+    s.add_argument("--court", help="court.json from survey (default: regulation lines)")
+    s.add_argument("--out", help="output directory (default: <take>/localize/live)")
+    s.add_argument("--no-corners", action="store_true", help="fit the painted lines only")
+    s.add_argument("--no-players", action="store_true", help="skip the player check (YOLO)")
     s = sub.add_parser("fit-ball", help="the ball tracker's physics fit on a `play --detector` ball")
     s.add_argument("take")
     s.add_argument("--played", required=True, help="the play output directory")
@@ -240,6 +249,19 @@ def main(argv=None):
                                             Path(a.out) if a.out else take.dir / "squashbot",
                                             a.device):
             print(f"{path}: {n} samples, {det} detected")
+        return 0
+    if a.cmd == "live":
+        from balltrack.net.infer import NetDetector
+        from .live import run
+        rig, nominal = load_rig(a.rig or out / "rig.json")
+        players = None
+        if not a.no_players:
+            from balltrack.players import UltralyticsPlayers
+            players = UltralyticsPlayers()
+        rep = run(take, rig, nominal, load_court(a.court) if a.court else None,
+                  Path(a.out) if a.out else out / "live", NetDetector(a.detector), a.start, a.stop,
+                  players, corners=not a.no_corners, log=lambda m: print(m, file=sys.stderr))
+        print(json.dumps(rep, indent=1))
         return 0
     if a.cmd == "fit-ball":
         from .ballfit import fit_ball

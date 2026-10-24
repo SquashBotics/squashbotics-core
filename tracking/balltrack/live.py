@@ -173,34 +173,47 @@ class LiveBall:
 
     def _candidates(self, frames, boxes):
         """{cam: [(u, v, score), ...]} in full-image pixels, best first."""
-        prev, cur, nxt = frames
         jobs = []
         for c, b in boxes:
             for cr in crops(b, self.W, self.H):
                 if not any(c == c2 and cr == cr2 for c2, cr2 in jobs):
                     jobs.append((c, cr))
-        heats = [None] * len(jobs)
+        heats, masks = [None] * len(jobs), [None] * len(jobs)
         for side in SIDES:
             idx = [i for i, (_, b) in enumerate(jobs) if b[2] - b[0] == side]
             if not idx:
                 continue
             stacks = []
             for i in idx:
-                c, (x0, y0, x1, y1) = jobs[i]
-                stacks.append(make_input(*(f[c][y0:y1, x0:x1] for f in (prev, cur, nxt, self.bg))))
+                stack, masks[i] = self._input(*jobs[i], frames)
+                stacks.append(stack)
             for i, h in zip(idx, self._heat(stacks)):
                 heats[i] = h
             self.timing["calls"] += 1
             self.timing["inputs"] += len(idx)
             self.timing["pixels"] += len(idx) * side * side
         out = {c: [] for c in CAMS}
-        for (c, (x0, y0, x1, y1)), heat in zip(jobs, heats):
+        for (c, (x0, y0, x1, y1)), heat, mask in zip(jobs, heats, masks):
             ok = lambda u, v: ((x0 == 0 or u >= EDGE) and (x1 == self.W or u < x1 - x0 - EDGE) and
                                (y0 == 0 or v >= EDGE) and (y1 == self.H or v < y1 - y0 - EDGE))
-            for u, v, s in peaks(heat * self.mask[c][y0:y1, x0:x1], KEEP_PAIRS, self.net.thr):
+            for u, v, s in peaks(heat * mask, KEEP_PAIRS, self.net.thr):
                 if ok(u, v) and all(np.hypot(u + x0 - a, v + y0 - b) > 2 for a, b, _ in out[c]):
                     out[c].append((u + x0, v + y0, s))    # (overlapping crops: each peak once)
         return {c: sorted(out[c], key=lambda x: -x[2])[:KEEP_PAIRS] for c in CAMS}
+
+    def _input(self, c, box, frames):
+        """(network input (6, h, w), valid mask (h, w)) for camera c's box. Fixed cameras: the
+        frames and the background as they are. (A moving rig overrides this.)"""
+        x0, y0, x1, y1 = box
+        return (make_input(*(f[c][y0:y1, x0:x1] for f in (*frames, self.bg))),
+                self.mask[c][y0:y1, x0:x1])
+
+    def _begin(self, k, images, extra):
+        """Before frame k is searched; False skips it. (A moving rig sets its cameras here.)"""
+        return True
+
+    def _end(self, k, images, extra, ball):
+        """After frame k. (A moving rig keeps keyframes here.)"""
 
     @staticmethod
     def _unpaired(k, cands, s):
@@ -210,16 +223,21 @@ class LiveBall:
                 and all(np.hypot(u - a, v - b) > 2 for a, b in paired[c])]
 
     # -- one frame ------------------------------------------------------------------------
-    def push(self, k, images):
-        """images: {cam: BGR frame k}. Processes frame k-STEP."""
-        self.buf.append((k, images))
+    def push(self, k, images, extra=None):
+        """images: {cam: BGR frame k}; extra: anything a subclass needs with it (a pose).
+        Processes frame k-STEP."""
+        self.buf.append((k, images, extra))
         if len(self.buf) <= STEP:
             return "pending"
         j = len(self.buf) - 1 - STEP
-        kj, cur = self.buf[j]
-        prev = self.buf[j - STEP][1] if j >= STEP else images            # mirrored at the start
+        kj, cur, ecur = self.buf[j]
+        _, prev, eprev = self.buf[j - STEP] if j >= STEP else self.buf[-1]   # mirrored at the start
+        self.extras = (eprev, ecur, extra)
         tm = self.timing
         tm["frames"] += 1
+        if not self._begin(kj, cur, ecur):
+            self.tracker.step(kj, [])
+            return None
         if self.players is not None and self.since_players >= PLAYERS_EVERY:
             t0 = time.perf_counter()
             fp = {c: self.players.detect(cur[c]) for c in CAMS}
@@ -267,6 +285,7 @@ class LiveBall:
             self.history += [x0 + EDGE <= u < x1 - EDGE and y0 + EDGE <= v < y1 - EDGE
                              for x0, y0, x1, y1 in self.tiles]
         tm["track"] += time.perf_counter() - t0
+        self._end(kj, cur, ecur, out)
         return out
 
     def report(self):
