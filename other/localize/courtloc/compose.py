@@ -131,7 +131,7 @@ def compose(take, rig, nominal, crt, tracks, out, start_s, end_s, corners=True, 
                    "seen1": int(bool(seen[1])), "measured": int(measured)}
             if X is not None:
                 row.update(x=f"{X[0]:.4f}", y=f"{X[1]:.4f}", z=f"{X[2]:.4f}",
-                           reproj_px=f"{err:.2f}")
+                           reproj_px="" if err is None else f"{err:.2f}")   # (none from balltrack)
             w.writerow(row)
             stats["frames"] += 1
             stats["robot_ok"] += rec.ok
