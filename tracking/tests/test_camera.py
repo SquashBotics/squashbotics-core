@@ -50,3 +50,21 @@ def test_save_load_roundtrip(tmp_path, synth_cams):
     X = np.array([[1.0, 5.0, 0.0], [3.2, 9.75, 1.78]])
     for name, cam in synth_cams.items():
         np.testing.assert_allclose(back[name].project(X), cam.project(X), atol=1e-9)
+
+
+def test_moving_cameras_project_like_opencv():
+    from balltrack.camera import Camera, MovingCameras
+    rng = np.random.default_rng(0)
+    K = np.array([[367.0, 0, 480.8], [0, 367.0, 285.8], [0, 0, 1]])
+    dist = np.array([0.017, 0.0096, 3e-5, -3e-4, -0.0065, 0.036, 0.041, -0.014])
+    rv = rng.normal(0, 0.1, (5, 3)) + [1.5, 0, 0]
+    tv = rng.normal(0, 0.2, (5, 3)) + [-3, 1, 8]
+    mc = MovingCameras({"cam0": (K, dist)}, {"cam0": rv}, {"cam0": tv})
+    ks = np.array([0, 3, 3, 1, 4])
+    pos = rng.normal(0, 1, (2, 5, 3)) + [3, 4, 1]
+    got = mc.project_obs("cam0", pos, ks)
+    for b in range(2):
+        for i, k in enumerate(ks):
+            want = Camera(K, dist, rv[k], tv[k]).project(pos[b, i])[0]
+            assert np.abs(got[b, i] - want).max() < 1e-6
+    assert np.allclose(mc.at(3)["cam0"].project(pos[0, 1]), got[0, 1])

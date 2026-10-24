@@ -154,7 +154,9 @@ class _Chain:
         uv = np.empty(pos.shape[:2] + (2,))
         for ci, c in enumerate(CAMS):
             m = self.obs.cam == ci
-            if m.any():
+            if m.any() and hasattr(self.cams, "project_obs"):          # moving: each its own pair's
+                uv[:, m] = self.cams.project_obs(c, pos[:, m], self.obs.k[m])
+            elif m.any():
                 uv[:, m] = self.cams[c].project(pos[:, m].reshape(-1, 3)).reshape(len(pos), -1, 2)
         return uv
 

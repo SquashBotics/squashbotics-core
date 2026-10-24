@@ -182,6 +182,7 @@ def main(argv=None):
                    help="tracks from squashbot-track")
     g.add_argument("--balltrack", help="a balltrack take of the same frames (detect, track, "
                                        "optionally fit already run), e.g. a paired subset")
+    g.add_argument("--played", help="a `play --detector` output directory (with fit-ball's fit, if run)")
     s.add_argument("--segment", help="the balltrack take's segment")
     s.add_argument("--start-s", type=float, required=True)
     s.add_argument("--end-s", type=float, required=True)
@@ -189,6 +190,9 @@ def main(argv=None):
     s.add_argument("--court", help="court.json from survey (default: regulation lines)")
     s.add_argument("--out", help="output directory (default: <take>/localize)")
     s.add_argument("--no-corners", action="store_true", help="fit the painted lines only")
+    s = sub.add_parser("fit-ball", help="the ball tracker's physics fit on a `play --detector` ball")
+    s.add_argument("take")
+    s.add_argument("--played", required=True, help="the play output directory")
     s = sub.add_parser("balltrack-take", help="a stretch where the robot is parked -> a balltrack take")
     s.add_argument("take")
     s.add_argument("--from-s", type=float, required=True)
@@ -236,6 +240,12 @@ def main(argv=None):
                                             Path(a.out) if a.out else take.dir / "squashbot",
                                             a.device):
             print(f"{path}: {n} samples, {det} detected")
+        return 0
+    if a.cmd == "fit-ball":
+        from .ballfit import fit_ball
+        rep = fit_ball(take, Path(a.played), log=lambda m: print(m, file=sys.stderr))
+        print(json.dumps(rep, indent=1))
+        print(f"wrote {Path(a.played) / 'fitted.json'}")
         return 0
     if a.cmd == "balltrack-take":
         from .balltake import balltrack_take

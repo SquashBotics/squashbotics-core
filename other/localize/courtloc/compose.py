@@ -82,6 +82,23 @@ def load_balltrack(take_dir, segment=None):
     return balls
 
 
+def load_played(take, play_dir):
+    """`play`'s ball (play_dir/balltrack.json) and, if `fit-ball` ran, its fit (fitted.json),
+    keyed by cam0 frame like load_balltrack."""
+    tracked = json.loads((play_dir / "balltrack.json").read_text())["stereo"]
+    fitted = play_dir / "fitted.json"
+    fitted = json.loads(fitted.read_text())["frames"] if fitted.is_file() else {}
+    balls = {}
+    for k in set(tracked) | set(fitted):
+        v, fit = tracked.get(k), fitted.get(k)
+        if v is None and fit is None:
+            continue
+        px = (tuple(v["cam0"]), tuple(v["cam1"])) if v is not None else (None, None)
+        balls[int(take.pairs[int(k), 0])] = (from_ball_frame(fit["X"] if fit else v["X"]).tolist(), *px,
+                                             fit is not None)
+    return balls
+
+
 def compose(take, rig, nominal, crt, tracks, out, start_s, end_s, corners=True, log=print,
             balls=None):
     """tracks: SquashBot's per-camera pixel tracks, triangulated here with the localizer's
@@ -157,6 +174,8 @@ def main(a, take, rig, nominal, crt, out):
     tracks, balls = [], None
     if a.balltrack:
         balls = load_balltrack(Path(a.balltrack), a.segment)
+    elif a.played:
+        balls = load_played(take, Path(a.played))
     else:
         for path in a.squashbot:
             d = pickle.load(open(path, "rb"))

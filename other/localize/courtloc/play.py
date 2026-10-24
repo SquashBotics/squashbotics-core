@@ -4,6 +4,10 @@ pair, in one video (`python -m courtloc play`).
 Frames are read in order and localized as they come. The ball finder needs frames on both
 sides of the one it works on (it differences against neighbours), so it runs HALF frames
 behind; the video follows the ball finder.
+
+With a trained detector it also saves what the ball tracker's physics fit needs (`fit-ball`):
+balltrack.json (the tracked ball and each camera's peaks, its frame) and balltrack_cams.npz
+(each pair's camera poses and capture times).
 """
 import csv
 import json
@@ -11,8 +15,9 @@ import sys
 from collections import deque
 
 import cv2
+import numpy as np
 
-from .ball import HALF, BallFinder
+from .ball import HALF, BallFinder, to_ball_camera
 from .calib import masks_for
 from .render import CourtPanel, frame
 from .track import Tracker
@@ -35,6 +40,10 @@ def play(take, rig, nominal, crt, out, start=0, stop=None, corners=True, log=pri
     buf = deque()                                  # (pair, t, imgs, record), centre = ball frame
     px_trail = [deque(maxlen=TRAIL_PX_FRAMES), deque(maxlen=TRAIL_PX_FRAMES)]
     next_t, n, seen = None, 0, 0
+    n_pairs = len(take.pairs)
+    rv = {c: np.full((n_pairs, 3), np.nan) for c in (0, 1)}
+    tv = {c: np.full((n_pairs, 3), np.nan) for c in (0, 1)}
+    tracked, peaks = {}, {}
     fh = open(out / "ball.csv", "w", newline="")
     w = csv.DictWriter(fh, BALL_FIELDS)
     w.writeheader()
@@ -48,7 +57,14 @@ def play(take, rig, nominal, crt, out, start=0, stop=None, corners=True, log=pri
             if 0 <= j < len(buf) and buf[j][0] == pair + o:
                 r = buf[j][3]
                 window[o] = (buf[j][2], (r.R, r.t_vec) if r.R is not None else None)
-        ball, _ = finder.step(pair, window)
+        ball, cands = finder.step(pair, window)
+        if net is not None and rec.R is not None:
+            for c in (0, 1):
+                cam = to_ball_camera(lenses[c], *rig.cam(c, rec.R, rec.t_vec))
+                rv[c][pair], tv[c][pair] = cam.rvec, cam.tvec
+            tracked[pair] = None if ball is None else {"cam0": ball["cam0"], "cam1": ball["cam1"],
+                                                        "X": ball["X_ball"], "value": ball["value"]}
+            peaks[str(pair)] = {f"cam{c}": [[float(v) for v in p[:3]] for p in cands[c]] for c in (0, 1)}
         n += 1
         row = {"pair": pair, "t": f"{t:.4f}", "seen": int(ball is not None)}
         if ball is not None:
@@ -81,6 +97,13 @@ def play(take, rig, nominal, crt, out, start=0, stop=None, corners=True, log=pri
     finally:
         writer.release()
         fh.close()
+    if net is not None:
+        (out / "balltrack.json").write_text(json.dumps(
+            {"stereo": {str(k): v for k, v in tracked.items()}, "cams": peaks}))
+        times = {f"cam{c}": take.times[c][take.pairs[:, c]] / 1e9 for c in (0, 1)}
+        np.savez(out / "balltrack_cams.npz", rvec0=rv[0], tvec0=tv[0], rvec1=rv[1], tvec1=tv[1],
+                 t0=times["cam0"], t1=times["cam1"],
+                 tmid=np.array([take.pair_time(p) for p in range(n_pairs)]))
     summary = {"frames": n, "ball_seen": seen}
     (out / "play_summary.json").write_text(json.dumps(summary, indent=1))
     return summary

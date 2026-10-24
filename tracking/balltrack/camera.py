@@ -93,3 +93,42 @@ def save_cameras(path, cams, extra=None):
 def load_cameras(path):
     doc = json.loads(Path(path).read_text())
     return {name: Camera.from_dict(d) for name, d in doc["cameras"].items()}
+
+
+def project_rational(X, R, t, K, dist):
+    """cv2.projectPoints for many points each with its own pose: X (N, 3), R (N, 3, 3),
+    t (N, 3); dist (k1, k2, p1, p2, k3, k4, k5, k6). Vectorised, for fits that project
+    thousands of points per step."""
+    Xc = np.einsum("nij,nj->ni", R, X) + t
+    x, y = Xc[:, 0] / Xc[:, 2], Xc[:, 1] / Xc[:, 2]
+    k1, k2, p1, p2, k3, k4, k5, k6 = (list(dist) + [0.0] * 8)[:8]
+    r2 = x * x + y * y
+    radial = (1 + r2 * (k1 + r2 * (k2 + r2 * k3))) / (1 + r2 * (k4 + r2 * (k5 + r2 * k6)))
+    xd = x * radial + 2 * p1 * x * y + p2 * (r2 + 2 * x * x)
+    yd = y * radial + p1 * (r2 + 2 * y * y) + 2 * p2 * x * y
+    return np.stack([K[0, 0] * xd + K[0, 1] * yd + K[0, 2], K[1, 1] * yd + K[1, 2]], axis=1)
+
+
+class MovingCameras:
+    """Both cameras of a rig that moves: fixed lenses, a pose per frame pair k (cameras that
+    see nothing in a pair have NaN poses there). at(k) gives that pair's {cam: Camera};
+    project_obs projects points seen in different pairs, each with its own pose."""
+
+    def __init__(self, lenses, rvecs, tvecs, size=SVGA):
+        """lenses: {cam: (K, dist)}; rvecs, tvecs: {cam: (N, 3)} indexed by pair."""
+        self.lenses, self.size = {c: (np.asarray(K, float), np.asarray(d, float)) for c, (K, d) in lenses.items()}, size
+        self.rvecs = {c: np.asarray(v, float) for c, v in rvecs.items()}
+        self.tvecs = {c: np.asarray(v, float) for c, v in tvecs.items()}
+        self.R = {c: np.array([cv2.Rodrigues(r)[0] if np.isfinite(r).all() else np.full((3, 3), np.nan)
+                               for r in self.rvecs[c]]) for c in self.rvecs}
+
+    def at(self, k):
+        return {c: Camera(*self.lenses[c], self.rvecs[c][k], self.tvecs[c][k], self.size) for c in self.lenses}
+
+    def project_obs(self, cam, pos, ks):
+        """pos (B, n, 3) seen by `cam` in pairs ks (n,) -> (B, n, 2) px."""
+        B, n = pos.shape[:2]
+        K, dist = self.lenses[cam]
+        R = np.broadcast_to(self.R[cam][ks][None], (B, n, 3, 3)).reshape(-1, 3, 3)
+        t = np.broadcast_to(self.tvecs[cam][ks][None], (B, n, 3)).reshape(-1, 3)
+        return project_rational(pos.reshape(-1, 3), R, t, K, dist).reshape(B, n, 2)

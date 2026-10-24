@@ -284,8 +284,8 @@ class BallFinder:
                 value = float(np.exp(-m["err"] / 2.0) * np.clip(motion / 40.0, 0.2, 1.0))
                 pairs.append({"cam0": list(a[:2]), "cam1": list(b[:2]), "X": m["X"], "value": value})
         out = self.tracker.step(k, pairs)
-        if out is not None:
-            out = dict(out, X=from_ball_frame(out["X"]).tolist())
+        if out is not None:                 # (X_ball: the ball tracker's frame, for its fit)
+            out = dict(out, X=from_ball_frame(out["X"]).tolist(), X_ball=list(out["X"]))
         if k % KEY_EVERY == 0:
             self.keys.append((k, imgs0, pose0))
         return out, cands
