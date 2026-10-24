@@ -108,14 +108,15 @@ class LiveBall:
         return sorted(fresh, key=lambda t: -t.values[-1])[:MAX_FOLLOW], False
 
     def _motion(self, frames):
-        """Per scan tile, the share of camera 0's pixels that changed against both neighbouring
-        frames (at 1/MOTION_SCALE resolution: ~1 ms), in [0, 1]."""
+        """Per scan tile, the share of camera 0's pixels in its interior (peaks in the EDGE band
+        are dropped) that changed against both neighbouring frames, at 1/MOTION_SCALE
+        resolution (~1 ms), times MOTION_WEIGHT."""
         prev, cur, nxt = (cv2.resize(cv2.cvtColor(f["cam0"], cv2.COLOR_BGR2GRAY), None, fx=1 / MOTION_SCALE,
                                      fy=1 / MOTION_SCALE, interpolation=cv2.INTER_AREA).astype(np.int16)
                           for f in frames)
         moving = (np.minimum(np.abs(cur - prev), np.abs(cur - nxt)) > MOTION_THRESH) & self.small_mask
-        s = TILE // MOTION_SCALE
-        return np.array([moving[y // MOTION_SCALE:y // MOTION_SCALE + s, x // MOTION_SCALE:x // MOTION_SCALE + s].mean()
+        a, b = EDGE // MOTION_SCALE, (TILE - EDGE) // MOTION_SCALE     # the tile's trusted interior
+        return np.array([moving[y // MOTION_SCALE + a:y // MOTION_SCALE + b, x // MOTION_SCALE + a:x // MOTION_SCALE + b].mean()
                          for x, y in self.tiles]) * MOTION_WEIGHT
 
     def _boxes(self, k, frames):
