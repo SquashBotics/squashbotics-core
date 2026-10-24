@@ -2,24 +2,25 @@
 `detect` + `track`, rearranged to keep up with the cameras (~114 fps, ~8.7 ms per frame pair).
 
 Offline, the network sees every whole frame of both cameras and YOLO runs on every frame. Live,
-every frame gets a small, bounded amount of network work instead:
+the network's cost is about proportional to the pixels it sees, so each frame gets a few small
+crops instead:
 
-* Windows where the ball is. The network only sees a window around where a track is predicted
-  to be (a couple of the tracker's own gates wide): the shown ball's track, or while there is
-  none, the newest tracks still being confirmed. The network is fully convolutional, so inside
-  a window, away from its edge, the heatmap is the whole frame's; peaks within EDGE px of a cut
-  edge are dropped.
-* A scan for everything else. The frame is covered by overlapping tiles and a few are searched
-  per frame: SCAN_LOST per frame while there is no ball, one every SCAN_EVERY frames while there
-  is (to notice a ball the windows missed). Tiles where balls were found lately go first, and a
-  tile's turn grows with the time since it was searched, so all get searched. A whole frame is never
-  searched at once, so no frame stalls the stream. Camera 1 searches, with each tile, the box
-  where anything in that tile can appear in camera 1 (rays from DEPTHS[0] to DEPTHS[-1] m,
-  projected with the calibration), so a ball found in the tile always gets its stereo partner.
-* Leads: a strong peak in one camera that found no partner in the other (its partner fell
-  outside the search) gets, for the next LEAD_AGE frames, a window there and a box along its
-  epipolar band in the other camera, so a half-seen ball is paired a frame later.
-* Same-sized inputs share one network call, in half precision on a GPU.
+* Windows where the ball is. While a track is being followed (the shown ball's, or with none
+  shown, the newest tracks still being confirmed), the network sees a window around where it is
+  predicted, one tracker gate (+ EDGE) each side: the tracker can't link anything further out.
+  The network is fully convolutional, so inside a crop, away from its edge, the heatmap is the
+  whole frame's; peaks within EDGE px of a cut edge are dropped.
+* A scan of camera 0 for everything else. The frame is covered by overlapping tiles and a few
+  are searched per frame: SCAN_LOST per frame while there is no ball, one every SCAN_EVERY
+  frames while there is (to notice a ball the windows missed). Tiles where balls were found
+  lately go first, and a tile's turn grows with the time since it was searched, so all get
+  searched. A whole frame is never searched at once, so no frame stalls the stream.
+* Leads: a strong peak in one camera with no partner in the other (a scan tile's ball, or one
+  whose partner fell outside the windows) has the box along its epipolar band in the other
+  camera (rays from DEPTHS[0] to DEPTHS[-1] m, projected with the calibration) searched at once,
+  in a second network call; and for the next LEAD_AGE frames, a window there and that box.
+* Every crop is SIDES[0] or SIDES[1] square (grown, or split with overlap, to fit), so a frame
+  makes at most two network calls; in half precision on a GPU.
 * Players (YOLO) every PLAYERS_EVERY frames; they move far slower than the ball.
 
 Each frame needs the one STEP after it (the network compares k-STEP, k, k+STEP), so the answer
@@ -43,21 +44,19 @@ from .track.online import NET, OnlineTracker
 
 STEP = 2
 EDGE = 24                 # px: peaks this close to a cut edge are dropped
-WINDOW_MIN = 128          # px: smallest window side (sides are multiples of 64)
-WINDOW_GATES = 2.0        # window half-side >= this many tracker gates + EDGE
+SIDES = (128, 256)        # px: every crop is one of these squares
+WINDOW_GATES = 1.0        # window half-side = this many tracker gates + EDGE
 MAX_AGE = 2               # frames since a track was seen for its window to be trusted
 MAX_FOLLOW = 3            # tracks followed with windows while there is no ball
-TILE = 256                # px: scan tile side in camera 0
-DEPTHS = np.geomspace(1.5, 14.0, 8)   # m: depths a ball can be at, for camera 1's partner boxes
-SCAN_LOST = 2             # tiles per frame while there is no ball
+DEPTHS = np.geomspace(1.5, 14.0, 8)   # m: depths a ball can be at, for epipolar boxes
+SCAN_LOST = 2             # camera 0 tiles per frame while there is no ball
 SCAN_EVERY = 4            # one tile every this many frames while there is
 HISTORY_WEIGHT = 4.0      # scan order: the share of recent balls in a tile x this, plus its age in sweeps
 HISTORY_DECAY = 0.999     # per frame (half-life ~6 s)
 LEAD_MIN = 0.3            # a peak this strong in one camera with no partner in the other is a lead:
-LEAD_AGE = 2              # ...for this many frames, look there (and along its epipolar band)
+LEAD_AGE = 2              # ...for this many frames, look there and along its epipolar band
 MAX_LEADS = 2
-LEAD_SIDE = 128
-PLAYERS_EVERY = 12        # YOLO every this many frames (~10 Hz)
+PLAYERS_EVERY = 24        # YOLO every this many frames (~5 Hz)
 
 
 def _clamp(x0, y0, w, h, W, H):
@@ -68,33 +67,41 @@ def _clamp(x0, y0, w, h, W, H):
     return x0, y0, x0 + w, y0 + h
 
 
-def partner_box(cam0, cam1, box, W, H, edge=EDGE, round_to=8):
-    """Box in camera `cam1` that holds everything `cam0` sees in `box`'s trusted interior at any
-    depth in DEPTHS, with an edge margin of its own; sides multiples of round_to."""
+def _starts(lo, hi, side, edge=EDGE):
+    """Starts of side-long pieces covering [lo, hi), overlapping by >= 2 * edge, so every point
+    at least edge inside [lo, hi) is at least edge inside some piece."""
+    if hi - lo <= side:
+        return [(lo + hi - side) // 2]
+    s = list(range(lo, hi - side, side - 2 * edge))
+    return s + [hi - side]
+
+
+def crops(box, W, H, sides=SIDES):
+    """A box as crops of the smallest side in `sides` that holds it (grown about its centre),
+    or split into overlapping crops of the largest; all inside the W x H image."""
+    x0, y0, x1, y1 = box
+    side = next((s for s in sides if x1 - x0 <= s and y1 - y0 <= s), sides[-1])
+    return [_clamp(x, y, side, side, W, H)
+            for y in _starts(y0, y1, side) for x in _starts(x0, x1, side)]
+
+
+def epipolar_box(cam_a, cam_b, box, W, H, edge=EDGE):
+    """Box in camera b that holds everything camera a sees in `box`'s trusted interior at any
+    depth in DEPTHS, with an edge margin of its own."""
     x0, y0, x1, y1 = box
     g = np.linspace(0, 1, 5)
     uv = np.array([(x0 + edge + a * (x1 - x0 - 2 * edge), y0 + edge + b * (y1 - y0 - 2 * edge))
                    for a in g for b in g if a in (0, 1) or b in (0, 1)], np.float64)
-    n = cv2.undistortPoints(uv.reshape(-1, 1, 2), cam0.K, cam0.dist).reshape(-1, 2)
-    rays = np.c_[n, np.ones(len(n))] @ cam0.R          # world directions (unit z in camera 0)
-    pts = cam0.center() + (rays[:, None, :] * DEPTHS[None, :, None]).reshape(-1, 3)
-    q = cam1.project(pts)
-    lo = np.floor(q.min(0)) - edge
-    hi = np.ceil(q.max(0)) + edge
-    w, h = (np.ceil((hi - lo) / round_to) * round_to).astype(int)
-    return _clamp(int(lo[0]), int(lo[1]), int(w), int(h), W, H)
+    n = cv2.undistortPoints(uv.reshape(-1, 1, 2), cam_a.K, cam_a.dist).reshape(-1, 2)
+    rays = np.c_[n, np.ones(len(n))] @ cam_a.R          # world directions (unit z in camera a)
+    q = cam_b.project(cam_a.center() + (rays[:, None, :] * DEPTHS[None, :, None]).reshape(-1, 3))
+    lo, hi = np.floor(q.min(0)) - edge, np.ceil(q.max(0)) + edge
+    return (max(int(lo[0]), 0), max(int(lo[1]), 0), min(int(hi[0]), W), min(int(hi[1]), H))
 
 
-def tiles(W, H, tile=TILE, edge=EDGE):
-    """Top-left corners of tiles covering a W x H image, overlapping by 2 * edge so every
-    pixel is at least edge from a cut edge in some tile."""
-    def starts(n):
-        step = tile - 2 * edge
-        s = list(range(0, max(n - tile, 0) + 1, step))
-        if s[-1] + tile < n:
-            s.append(n - tile)
-        return s
-    return [(x, y) for y in starts(H) for x in starts(W)]
+def tiles(W, H, side=SIDES[-1]):
+    """Scan tiles covering a W x H image, overlapping so every pixel is in some tile's interior."""
+    return [_clamp(x, y, side, side, W, H) for y in _starts(0, H, side) for x in _starts(0, W, side)]
 
 
 class LiveBall:
@@ -109,11 +116,6 @@ class LiveBall:
         self.mask = {c: valid_mask(backgrounds[c]).astype(np.float32) for c in CAMS}
         self.H, self.W = backgrounds["cam0"].shape[:2]
         self.tiles = tiles(self.W, self.H)
-        boxes = [partner_box(cams["cam0"], cams["cam1"], _clamp(x, y, TILE, TILE, self.W, self.H),
-                             self.W, self.H) for x, y in self.tiles]
-        w, h = (max(b[i + 2] - b[i] for b in boxes) for i in (0, 1))   # one size: one network call
-        self.partner = [_clamp((b[0] + b[2] - w) // 2, (b[1] + b[3] - h) // 2, w, h, self.W, self.H)
-                        for b in boxes]
         self.tile_age, self.since_scan = np.zeros(len(self.tiles)), SCAN_EVERY
         self.history = np.zeros(len(self.tiles))      # recent balls per tile (camera 0, decaying)
         self.dev = torch.device(net.device)
@@ -123,13 +125,13 @@ class LiveBall:
         self.buf = deque(maxlen=2 * STEP + 1)       # (k, {cam: BGR}) for k-2STEP .. k
         self.scene, self.since_players, self.leads = None, PLAYERS_EVERY, []
         self.timing = {"net": 0.0, "players": 0.0, "pair": 0.0, "track": 0.0, "frames": 0,
-                       "inputs": 0, "pixels": 0}
+                       "inputs": 0, "pixels": 0, "calls": 0}
 
     # -- where to look --------------------------------------------------------------------
     def _followed(self, k):
         """Tracks worth a window this frame: the shown ball's while it's fresh; with no ball,
-        the newest tracks still being confirmed (a scan tile just spawned them), so a ball
-        found again is confirmed at the camera's rate."""
+        the newest tracks still being confirmed, so a ball found again is confirmed at the
+        camera's rate."""
         fresh = [t for t in self.tracker.tracks if k - t.k <= MAX_AGE]
         out = next((t for t in fresh if t.id == self.tracker.out_id), None)
         if out is not None:
@@ -137,37 +139,29 @@ class LiveBall:
         return sorted(fresh, key=lambda t: -t.values[-1])[:MAX_FOLLOW], False
 
     def _boxes(self, k):
-        """[(cam, (x0, y0, x1, y1))] to run the network on for frame k."""
+        """[(cam, box)] to run the network on for frame k (before cutting into crops)."""
         follow, has_ball = self._followed(k)
+        leads = [l for l in self.leads if k - l[0] <= LEAD_AGE] if not has_ball else []
         boxes = []
         for t in follow:
             pred, gate = t.predict(k), t.gate(k)
-            half = max(WINDOW_MIN / 2, max(WINDOW_GATES * gate[c] for c in CAMS) + EDGE)
-            side = int(np.ceil(2 * half / 64) * 64)
             for c in CAMS:
-                boxes.append((c, _clamp(round(pred[c][0]) - side // 2, round(pred[c][1]) - side // 2,
-                                        side, side, self.W, self.H)))
-        if not has_ball:
-            for lk, c, u, v, _ in self.leads:
-                if k - lk <= LEAD_AGE:
-                    other = CAMS[1 - CAMS.index(c)]
-                    own = _clamp(round(u) - LEAD_SIDE // 2, round(v) - LEAD_SIDE // 2, LEAD_SIDE, LEAD_SIDE,
-                                 self.W, self.H)
-                    boxes += [(c, own), (other, partner_box(self.cams[c], self.cams[other], own, self.W,
-                                                            self.H, round_to=64))]
+                h = int(WINDOW_GATES * gate[c] + EDGE)
+                boxes.append((c, (round(pred[c][0]) - h, round(pred[c][1]) - h,
+                                  round(pred[c][0]) + h, round(pred[c][1]) + h)))
+        for _, c, u, v, _ in leads:
+            other = CAMS[1 - CAMS.index(c)]
+            own = _clamp(round(u) - SIDES[0] // 2, round(v) - SIDES[0] // 2, SIDES[0], SIDES[0], self.W, self.H)
+            boxes += [(c, own), (other, epipolar_box(self.cams[c], self.cams[other], own, self.W, self.H))]
         n = SCAN_LOST if not has_ball else int(self.since_scan >= SCAN_EVERY)
         self.since_scan = 0 if n else self.since_scan + 1
         self.tile_age += 1
         if n:
             # Where balls have been lately first; a tile's age grows its turn, so all get searched.
             share = self.history / max(self.history.sum(), 1e-9)
-            score = HISTORY_WEIGHT * share + self.tile_age / len(self.tiles)
-            pick = np.argsort(-score)[:n]
+            pick = np.argsort(-(HISTORY_WEIGHT * share + self.tile_age / len(self.tiles)))[:n]
             self.tile_age[pick] = 0
-        for i in (pick if n else []):
-            x, y = self.tiles[i]
-            boxes.append(("cam0", _clamp(x, y, TILE, TILE, self.W, self.H)))
-            boxes.append(("cam1", self.partner[i]))
+            boxes += [("cam0", self.tiles[i]) for i in pick]
         return boxes
 
     # -- the network ----------------------------------------------------------------------
@@ -180,25 +174,40 @@ class LiveBall:
     def _candidates(self, frames, boxes):
         """{cam: [(u, v, score), ...]} in full-image pixels, best first."""
         prev, cur, nxt = frames
-        heats = [None] * len(boxes)
-        for shape in sorted({(b[2] - b[0], b[3] - b[1]) for _, b in boxes}):
-            idx = [i for i, (_, b) in enumerate(boxes) if (b[2] - b[0], b[3] - b[1]) == shape]
+        jobs = []
+        for c, b in boxes:
+            for cr in crops(b, self.W, self.H):
+                if not any(c == c2 and cr == cr2 for c2, cr2 in jobs):
+                    jobs.append((c, cr))
+        heats = [None] * len(jobs)
+        for side in SIDES:
+            idx = [i for i, (_, b) in enumerate(jobs) if b[2] - b[0] == side]
+            if not idx:
+                continue
             stacks = []
             for i in idx:
-                c, (x0, y0, x1, y1) = boxes[i]
+                c, (x0, y0, x1, y1) = jobs[i]
                 stacks.append(make_input(*(f[c][y0:y1, x0:x1] for f in (prev, cur, nxt, self.bg))))
             for i, h in zip(idx, self._heat(stacks)):
                 heats[i] = h
+            self.timing["calls"] += 1
             self.timing["inputs"] += len(idx)
-            self.timing["pixels"] += len(idx) * shape[0] * shape[1]
+            self.timing["pixels"] += len(idx) * side * side
         out = {c: [] for c in CAMS}
-        for (c, (x0, y0, x1, y1)), heat in zip(boxes, heats):
+        for (c, (x0, y0, x1, y1)), heat in zip(jobs, heats):
             ok = lambda u, v: ((x0 == 0 or u >= EDGE) and (x1 == self.W or u < x1 - x0 - EDGE) and
                                (y0 == 0 or v >= EDGE) and (y1 == self.H or v < y1 - y0 - EDGE))
             for u, v, s in peaks(heat * self.mask[c][y0:y1, x0:x1], KEEP_PAIRS, self.net.thr):
                 if ok(u, v) and all(np.hypot(u + x0 - a, v + y0 - b) > 2 for a, b, _ in out[c]):
-                    out[c].append((u + x0, v + y0, s))    # (overlapping boxes: each peak once)
+                    out[c].append((u + x0, v + y0, s))    # (overlapping crops: each peak once)
         return {c: sorted(out[c], key=lambda x: -x[2])[:KEEP_PAIRS] for c in CAMS}
+
+    @staticmethod
+    def _unpaired(k, cands, s):
+        """Leads: candidates at least LEAD_MIN strong that no stereo pair uses."""
+        paired = {c: [p[c] for p in s["pairs"]] for c in CAMS}
+        return [(k, c, u, v, sc) for c in CAMS for u, v, sc in cands[c] if sc >= LEAD_MIN
+                and all(np.hypot(u - a, v - b) > 2 for a, b in paired[c])]
 
     # -- one frame ------------------------------------------------------------------------
     def push(self, k, images):
@@ -210,6 +219,7 @@ class LiveBall:
         kj, cur = self.buf[j]
         prev = self.buf[j - STEP][1] if j >= STEP else images            # mirrored at the start
         tm = self.timing
+        tm["frames"] += 1
         if self.players is not None and self.since_players >= PLAYERS_EVERY:
             t0 = time.perf_counter()
             fp = {c: self.players.detect(cur[c]) for c in CAMS}
@@ -217,9 +227,9 @@ class LiveBall:
             self.since_players = 0
             tm["players"] += time.perf_counter() - t0
         self.since_players += 1
+        self.history *= HISTORY_DECAY
         t0 = time.perf_counter()
-        frames = (prev, cur, images)
-        cands = self._candidates(frames, self._boxes(kj))
+        cands = self._candidates((prev, cur, images), self._boxes(kj))
         tm["net"] += time.perf_counter() - t0
         t0 = time.perf_counter()
         probs = {c: np.array([x[2] for x in cands[c]], np.float32) for c in CAMS}
@@ -228,26 +238,42 @@ class LiveBall:
             scene = self.scene
             adjust = lambda X, uv: ball_factor(scene, X, uv)
         s = pick_suggestion(cands, probs, self.cams, adjust=adjust, min_pair=NET_MIN_PAIR)
-        paired = {c: [p[c] for p in s["pairs"]] for c in CAMS}
-        new = [(kj, c, u, v, sc) for c in CAMS for u, v, sc in cands[c] if sc >= LEAD_MIN
-               and all(np.hypot(u - a, v - b) > 2 for a, b in paired[c])]
-        self.leads = sorted(new + [l for l in self.leads if kj - l[0] < LEAD_AGE], key=lambda l: (-l[0], -l[4]))[:MAX_LEADS]
+        new = self._unpaired(kj, cands, s)
+        if new:
+            # Look for their partners now, not a frame later: a second, small network call.
+            t1 = time.perf_counter()
+            extra = []
+            for _, c, u, v, _ in new:
+                other = CAMS[1 - CAMS.index(c)]
+                own = _clamp(round(u) - SIDES[0] // 2, round(v) - SIDES[0] // 2, SIDES[0], SIDES[0], self.W, self.H)
+                extra.append((other, epipolar_box(self.cams[c], self.cams[other], own, self.W, self.H)))
+            more = self._candidates((prev, cur, images), extra)
+            tm["net"] += time.perf_counter() - t1
+            t0 += time.perf_counter() - t1                  # (not "pair" time)
+            for c in CAMS:
+                cands[c] = sorted(cands[c] + [m for m in more[c] if all(np.hypot(m[0] - a, m[1] - b) > 2
+                                                                        for a, b, _ in cands[c])],
+                                  key=lambda x: -x[2])[:KEEP_PAIRS]
+            probs = {c: np.array([x[2] for x in cands[c]], np.float32) for c in CAMS}
+            s = pick_suggestion(cands, probs, self.cams, adjust=adjust, min_pair=NET_MIN_PAIR)
+            new = self._unpaired(kj, cands, s)
+        self.leads = sorted(new + [l for l in self.leads if kj - l[0] < LEAD_AGE],
+                            key=lambda l: (-l[0], -l[4]))[:MAX_LEADS]
         tm["pair"] += time.perf_counter() - t0
         t0 = time.perf_counter()
         out = self.tracker.step(kj, s["pairs"])
-        self.history *= HISTORY_DECAY
         if out is not None:
             u, v = out["cam0"]
-            self.history += [x + EDGE <= u < x + TILE - EDGE and y + EDGE <= v < y + TILE - EDGE
-                             for x, y in self.tiles]
+            self.history += [x0 + EDGE <= u < x1 - EDGE and y0 + EDGE <= v < y1 - EDGE
+                             for x0, y0, x1, y1 in self.tiles]
         tm["track"] += time.perf_counter() - t0
-        tm["frames"] += 1
         return out
 
     def report(self):
         tm, n = self.timing, max(self.timing["frames"], 1)
         ms = {s: round(1000 * tm[s] / n, 2) for s in ("net", "players", "pair", "track")}
         return {"frames": tm["frames"], "ms_per_frame": ms, "ms_per_frame_total": round(sum(ms.values()), 2),
+                "network_calls_per_frame": round(tm["calls"] / n, 2),
                 "network_inputs_per_frame": round(tm["inputs"] / n, 2),
                 "pixels_vs_whole_frames": round(tm["pixels"] / n / (2 * self.W * self.H), 3)}
 
