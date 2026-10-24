@@ -21,6 +21,11 @@ def main(argv=None):
     s.add_argument("take")
     s.add_argument("--n", type=int, default=2000, help="frames to sample")
     s.add_argument("--seed", type=int, default=0)
+    s = sub.add_parser("pick-frames", help="clips worth labelling: where the detector goes wrong "
+                                           "(after detect, track, fit) -> labels/frames.json")
+    s.add_argument("take")
+    s.add_argument("--n", type=int, default=400, help="about this many frame pairs")
+    s.add_argument("--seed", type=int, default=0)
     s = sub.add_parser("label", help="open the ball labelling tool")
     s.add_argument("take")
     s.add_argument("--port", type=int, default=8766)
@@ -219,6 +224,15 @@ def main(argv=None):
                       f"{conf(st['p_normal'])} otherwise)  labelled frames: on the ball "
                       f"{acc['hit']}/{acc['visible']}, no guess when no ball {acc['quiet']}/{acc['invisible']}")
             print(f"wrote {take.out_dir / (name + '.json')}")
+        elif a.cmd == "pick-frames":
+            from .label.pick import pick, write
+            clips, ev = pick(take, a.n, seed=a.seed)
+            path = write(take, clips)
+            kinds = {k: sum(c["kind"] == k for c in clips) for k in ev}
+            print("events found: " + ", ".join(f"{k} {v}" for k, v in ev.items()))
+            print(f"{len(clips)} clips ({sum(len(c['pairs']) for c in clips)} pairs; "
+                  + ", ".join(f"{k} {v}" for k, v in kinds.items())
+                  + f"; {sum(c['split'] == 'val' for c in clips)} held out) -> {path}")
         elif a.cmd == "live":
             from .detect.run import stability
             import numpy as np
