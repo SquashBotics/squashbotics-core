@@ -65,11 +65,20 @@ def train_multi(takes, out_path, init=None, epochs=12, batch=12, lr=3e-4, crop=C
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=lr, total_steps=epochs * len(loader))
     tmp = out_path.with_suffix(".tmp.pt")
+    ckpt = out_path.with_suffix(".ckpt.pt")          # after every epoch: a restart resumes here
     out_path.parent.mkdir(parents=True, exist_ok=True)
     save = lambda p: torch.save({"state": {k: v.cpu() for k, v in model.state_dict().items()},
                                  "width": width, "thr": THRESH}, p)
-    best, history = None, []
-    if init is not None:                 # the starting point is a candidate too
+    best, history, start = None, [], 1
+    if ckpt.is_file():
+        c = torch.load(ckpt, map_location="cpu", weights_only=False)
+        model.load_state_dict(c["model"])
+        opt.load_state_dict(c["opt"])
+        sched.load_state_dict(c["sched"])
+        best, history, start = c["best"], c["history"], c["epoch"] + 1
+        torch.set_rng_state(c["rng"])
+        progress(f"resuming after epoch {c['epoch']}")
+    elif init is not None:               # the starting point is a candidate too
         model.eval()
         save(tmp)
         ev = evaluate(NetDetector(tmp, device=dev), takes)
@@ -77,7 +86,7 @@ def train_multi(takes, out_path, init=None, epochs=12, batch=12, lr=3e-4, crop=C
         tmp.replace(out_path)
         history.append(best)
         progress(f"start: " + "  ".join(f"{k} {v['score']}" for k, v in ev.items()))
-    for ep in range(1, epochs + 1):
+    for ep in range(start, epochs + 1):
         model.train()
         losses = []
         for x, y, pos, m in loader:
@@ -101,6 +110,9 @@ def train_multi(takes, out_path, init=None, epochs=12, batch=12, lr=3e-4, crop=C
             msg += "  held-out " + "  ".join(
                 f"{k}: hit5 {v['hit5']}/{v['ball']} false {v['false']}/{v['noball']} ({v['score']})" for k, v in ev.items())
         progress(msg)
-    if tmp.is_file():
-        tmp.unlink()
+        torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict(),
+                    "best": best, "history": history, "epoch": ep, "rng": torch.get_rng_state()}, ckpt)
+    for f in (tmp, ckpt):
+        if f.is_file():
+            f.unlink()
     return {"best": best, "history": history, "train_images": len(data), "ball_images": n_ball}
