@@ -38,6 +38,7 @@ from .detect.bootstrap import NET_MIN_PAIR
 from .detect.motion import valid_mask
 from .detect.rerank import KEEP_PAIRS, pick_suggestion
 from .net.data import make_input
+from .stereo import match_candidates
 from .net.infer import peaks
 from .take import CAMS
 from .track.online import NET, OnlineTracker
@@ -57,6 +58,13 @@ LEAD_MIN = 0.3            # a peak this strong in one camera with no partner in 
 LEAD_AGE = 2              # ...for this many frames, look there and along its epipolar band
 MAX_LEADS = 2
 PLAYERS_EVERY = 24        # YOLO every this many frames (~5 Hz)
+# Following the ball: inside the shown ball's tracker gate (both cameras), peaks down to GATE_THR
+# count (within WEAK_GATE of the gate: near a hit, the racket's rim is often inside the gate), the
+# player/racket factor doesn't apply (it's there to stop new tracks on shoes, not to
+# drop the ball on a racket or in a hand) and a pair's value is at least GATE_VALUE.
+GATE_THR = 0.05
+GATE_VALUE = 0.02
+WEAK_GATE = 0.5           # ...peaks under the network's own threshold only this fraction of the gate out
 
 
 def _clamp(x0, y0, w, h, W, H):
@@ -123,7 +131,7 @@ class LiveBall:
         self.model = net.model.half() if self.half else net.model
         self.tracker = OnlineTracker(NET)
         self.buf = deque(maxlen=2 * STEP + 1)       # (k, {cam: BGR}) for k-2STEP .. k
-        self.scene, self.since_players, self.leads = None, PLAYERS_EVERY, []
+        self.scene, self.since_players, self.leads, self.ball_gate = None, PLAYERS_EVERY, [], None
         self.timing = {"net": 0.0, "players": 0.0, "pair": 0.0, "track": 0.0, "frames": 0,
                        "inputs": 0, "pixels": 0, "calls": 0}
 
@@ -196,10 +204,36 @@ class LiveBall:
         for (c, (x0, y0, x1, y1)), heat, mask in zip(jobs, heats, masks):
             ok = lambda u, v: ((x0 == 0 or u >= EDGE) and (x1 == self.W or u < x1 - x0 - EDGE) and
                                (y0 == 0 or v >= EDGE) and (y1 == self.H or v < y1 - y0 - EDGE))
-            for u, v, s in peaks(heat * mask, KEEP_PAIRS, self.net.thr):
+            low = self.ball_gate is not None
+            for u, v, s in peaks(heat * mask, KEEP_PAIRS, GATE_THR if low else self.net.thr):
+                if s < self.net.thr and not self._in_gate(c, (u + x0, v + y0), WEAK_GATE):
+                    continue
                 if ok(u, v) and all(np.hypot(u + x0 - a, v + y0 - b) > 2 for a, b, _ in out[c]):
                     out[c].append((u + x0, v + y0, s))    # (overlapping crops: each peak once)
         return {c: sorted(out[c], key=lambda x: -x[2])[:KEEP_PAIRS] for c in CAMS}
+
+    def _in_gate(self, c, uv, frac=1.0):
+        if self.ball_gate is None:
+            return False
+        pred, gate = self.ball_gate
+        return float(np.hypot(uv[0] - pred[c][0], uv[1] - pred[c][1])) <= frac * gate[c]
+
+    def _gated_pairs(self, cands, s):
+        """s's pairs, plus stereo pairs of in-gate candidates scored without the player factor
+        and at least GATE_VALUE (replacing the same pair if it scored lower)."""
+        if self.ball_gate is None:
+            return s["pairs"]
+        g = {c: [x for x in cands[c] if self._in_gate(c, x[:2])] for c in CAMS}
+        pairs = list(s["pairs"])
+        for m in match_candidates(g["cam0"], g["cam1"], self.cams["cam0"], self.cams["cam1"]):
+            a, b = g["cam0"][m["i"]], g["cam1"][m["j"]]
+            p = {"cam0": [float(a[0]), float(a[1])], "cam1": [float(b[0]), float(b[1])], "X": m["X"],
+                 "value": max(float(a[2] * b[2]), GATE_VALUE), "gated": True}
+            same = [q for q in pairs if max(np.hypot(*np.subtract(q[c], p[c])) for c in CAMS) <= 1]
+            if same and max(q["value"] for q in same) >= p["value"]:
+                continue
+            pairs = [q for q in pairs if q not in same] + [p]
+        return sorted(pairs, key=lambda q: -q["value"])[:KEEP_PAIRS]
 
     def _input(self, c, box, frames):
         """(network input (6, h, w), valid mask (h, w)) for camera c's box. Fixed cameras: the
@@ -254,6 +288,8 @@ class LiveBall:
             tm["players"] += time.perf_counter() - t0
         self.since_players += 1
         self.history *= HISTORY_DECAY
+        t = next((t for t in self.tracker.tracks if t.id == self.tracker.out_id and kj - t.k <= MAX_AGE), None)
+        self.ball_gate = None if t is None else (t.predict(kj), t.gate(kj))
         t0 = time.perf_counter()
         cands = self._candidates((prev, cur, images), self._boxes(kj))
         tm["net"] += time.perf_counter() - t0
@@ -287,7 +323,7 @@ class LiveBall:
                             key=lambda l: (-l[0], -l[4]))[:MAX_LEADS]
         tm["pair"] += time.perf_counter() - t0
         t0 = time.perf_counter()
-        out = self._vet(kj, self.tracker.step(kj, self._filter(kj, s["pairs"])))
+        out = self._vet(kj, self.tracker.step(kj, self._filter(kj, self._gated_pairs(cands, s))))
         if out is not None:
             u, v = out["cam0"]
             self.history += [x0 + EDGE <= u < x1 - EDGE and y0 + EDGE <= v < y1 - EDGE
