@@ -194,7 +194,7 @@ def run(take, rig, nominal, crt, out, net, start, stop, players=None, corners=Tr
     n_pairs = len(take.pairs)
     rv = {c: np.full((n_pairs, 3), np.nan) for c in (0, 1)}
     tv = {c: np.full((n_pairs, 3), np.nan) for c in (0, 1)}
-    tracked, poses = {}, {}
+    tracked, poses, peaks = {}, {}, {}
     t_pose, n_fit, seen = 0.0, 0, 0
     fh = open(out / "ball.csv", "w", newline="")
     w = csv.DictWriter(fh, ["pair", "t", "seen", "x", "y", "z", "u0", "v0", "u1", "v1", "track", "value"])
@@ -220,6 +220,9 @@ def run(take, rig, nominal, crt, out, net, start, stop, players=None, corners=Tr
             for c in (0, 1):
                 cam = to_ball_camera(lenses[c], *rig.cam(c, *p))
                 rv[c][k], tv[c][k] = cam.rvec, cam.tvec
+        if getattr(live, "last_cands", None) is not None and live.timing["frames"] and p is not None:
+            peaks[str(k)] = {c: [[float(v) for v in q[:3]] for q in live.last_cands[c]] for c in ("cam0", "cam1")}
+            live.last_cands = None
         row = {"pair": k, "t": f"{take.pair_time(k):.4f}", "seen": int(ball is not None)}
         if ball is not None:
             seen += 1
@@ -243,7 +246,7 @@ def run(take, rig, nominal, crt, out, net, start, stop, players=None, corners=Tr
     rep["pose_fits_per_frame"] = round(n_fit / n, 3)
     rep["ball_seen"] = seen
     rep["wall_s"] = round(time.perf_counter() - t_wall, 1)
-    (out / "balltrack.json").write_text(json.dumps({"stereo": {str(k): v for k, v in tracked.items()}, "cams": {}}))
+    (out / "balltrack.json").write_text(json.dumps({"stereo": {str(k): v for k, v in tracked.items()}, "cams": peaks}))
     times = {f"cam{c}": take.times[c][take.pairs[:, c]] / 1e9 for c in (0, 1)}
     np.savez(out / "balltrack_cams.npz", rvec0=rv[0], tvec0=tv[0], rvec1=rv[1], tvec1=tv[1],
              t0=times["cam0"], t1=times["cam1"], tmid=np.array([take.pair_time(p) for p in range(n_pairs)]))

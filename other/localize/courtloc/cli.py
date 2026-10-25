@@ -199,6 +199,22 @@ def main(argv=None):
     s.add_argument("--out", help="output directory (default: <take>/localize/live)")
     s.add_argument("--no-corners", action="store_true", help="fit the painted lines only")
     s.add_argument("--no-players", action="store_true", help="skip the player check (YOLO)")
+    s = sub.add_parser("label-take", help="a stretch of moving footage made labellable with the "
+                                          "ball tracker's tools (pick-frames, label)")
+    s.add_argument("take")
+    s.add_argument("--from-s", type=float, required=True)
+    s.add_argument("--to-s", type=float, required=True)
+    s.add_argument("--out", required=True, help="new take directory")
+    s.add_argument("--detector", required=True, help="detector.pt for the live pipeline's guesses")
+    s.add_argument("--rig", help="rig.json (default: <take>/localize/rig.json)")
+    s.add_argument("--court", help="court.json from survey (default: regulation lines)")
+    s.add_argument("--no-players", action="store_true")
+    s = sub.add_parser("build-training", help="network inputs (warped, as live) at a label-take's labels")
+    s.add_argument("take")
+    s.add_argument("--labels", required=True, help="the label-take directory, labelled")
+    s.add_argument("--out", required=True, help="directory for the .npz inputs")
+    s.add_argument("--rig", help="rig.json (default: <take>/localize/rig.json)")
+    s.add_argument("--court", help="court.json from survey (default: regulation lines)")
     s = sub.add_parser("fit-ball", help="the ball tracker's physics fit on a `play --detector` ball")
     s.add_argument("take")
     s.add_argument("--played", required=True, help="the play output directory")
@@ -262,6 +278,24 @@ def main(argv=None):
                   Path(a.out) if a.out else out / "live", NetDetector(a.detector), a.start, a.stop,
                   players, corners=not a.no_corners, log=lambda m: print(m, file=sys.stderr))
         print(json.dumps(rep, indent=1))
+        return 0
+    if a.cmd in ("label-take", "build-training"):
+        from . import labelling                      # (puts the ball tracker on the path)
+        rig, nominal = load_rig(a.rig or out / "rig.json")
+        crt = load_court(a.court) if a.court else None
+        log = lambda m: print(m, file=sys.stderr)
+        if a.cmd == "label-take":
+            from balltrack.net.infer import NetDetector
+            players = None
+            if not a.no_players:
+                from balltrack.players import UltralyticsPlayers
+                players = UltralyticsPlayers()
+            rep = labelling.label_take(take, rig, nominal, crt, a.from_s, a.to_s, Path(a.out),
+                                       NetDetector(a.detector), players, log=log)
+            print(json.dumps(rep, indent=1))
+        else:
+            saved = labelling.build_training(take, rig, nominal, crt, Path(a.labels), Path(a.out), log=log)
+            print(f"{len(saved)} inputs -> {a.out}")
         return 0
     if a.cmd == "fit-ball":
         from .ballfit import fit_ball

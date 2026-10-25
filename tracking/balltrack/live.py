@@ -291,6 +291,7 @@ class LiveBall:
         t = next((t for t in self.tracker.tracks if t.id == self.tracker.out_id and kj - t.k <= MAX_AGE), None)
         self.ball_gate = None if t is None else (t.predict(kj), t.gate(kj))
         t0 = time.perf_counter()
+        self.frames_now = (prev, cur, images)           # (frame kj and its neighbours, for subclasses)
         cands = self._candidates((prev, cur, images), self._boxes(kj))
         tm["net"] += time.perf_counter() - t0
         t0 = time.perf_counter()
@@ -319,6 +320,7 @@ class LiveBall:
             probs = {c: np.array([x[2] for x in cands[c]], np.float32) for c in CAMS}
             s = pick_suggestion(cands, probs, self.cams, adjust=adjust, min_pair=NET_MIN_PAIR)
             new = self._unpaired(kj, cands, s)
+        self.last_cands = cands                          # this frame's peaks per camera
         self.leads = sorted(new + [l for l in self.leads if kj - l[0] < LEAD_AGE],
                             key=lambda l: (-l[0], -l[4]))[:MAX_LEADS]
         tm["pair"] += time.perf_counter() - t0

@@ -41,13 +41,23 @@ def events(take):
     peaks = det.get("cams", {})
     tracked = {int(k): v for k, v in _load(out / "tracked_net.json").get("stereo", {}).items()}
     fitted = _load(out / "fitted_net.json").get("frames", {})
-    cams = take.cameras()
+    moving = out / "cams_per_pair.npz"          # a robot's take (courtloc label-take): cameras per pair
+    if moving.is_file():
+        from ..camera import MovingCameras
+        z, fixed = np.load(moving), take.cameras()
+        mc = MovingCameras({c: (fixed[c].K, fixed[c].dist) for c in CAMS},
+                           {c: z[f"rvec{i}"] for i, c in enumerate(CAMS)}, {c: z[f"tvec{i}"] for i, c in enumerate(CAMS)})
+        cams_at = mc.at
+    else:
+        fixed = take.cameras()
+        cams_at = lambda k: fixed
     ev = {k: [] for k in QUOTA}
     for key, p in peaks.items():
         k = int(key)
         f, t = fitted.get(key), tracked.get(k)
         if f is not None:
             X = np.asarray(f["X"], float)[None]
+            cams = cams_at(k)
             near = {c: any(np.hypot(q[0] - u, q[1] - v) <= NEAR_PX for q in p.get(c, []))
                     for c in CAMS for u, v in [cams[c].project(X)[0]]}
             if t is None or not all(near.values()):

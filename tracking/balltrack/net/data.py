@@ -51,32 +51,70 @@ class LabelledImages(torch.utils.data.Dataset):
     def __getitem__(self, i):
         c, k, r = self.items[i]
         x = make_input(*self.frames(c, k), self.bg[c])
-        m = self.mask[c]
-        H, W = x.shape[1:]
         uv = (r["u"], r["v"]) if r["visible"] else None
-        x0 = y0 = 0
-        s_w, s_h = W, H
-        if self.train:
-            s = s_w = s_h = self.crop
-            if uv is not None and self.rng.random() < BALL_IN_CROP:
-                x0 = int(np.clip(uv[0] - self.rng.integers(8, s - 8), 0, W - s))
-                y0 = int(np.clip(uv[1] - self.rng.integers(8, s - 8), 0, H - s))
-            else:
-                x0, y0 = int(self.rng.integers(0, W - s + 1)), int(self.rng.integers(0, H - s + 1))
-            x, m = x[:, y0:y0 + s, x0:x0 + s].copy(), m[y0:y0 + s, x0:x0 + s].copy()
-        cuv = None if uv is None else (uv[0] - x0, uv[1] - y0)
-        if self.train and self.rng.random() < 0.5:           # mirror: a ball is a ball either way
-            x, m = x[:, :, ::-1].copy(), m[:, ::-1].copy()
-            if cuv is not None:
-                cuv = (s_w - 1 - cuv[0], cuv[1])
-        if self.train:                                       # lighting: same gain/offset for all frames
-            a, b = self.rng.uniform(0.8, 1.2), self.rng.uniform(-0.08, 0.08)
-            x[:4] = np.clip(a * x[:4] + b, 0.0, 1.0)
-            x[4:] *= a
-        inside = cuv is not None and 0 <= cuv[0] <= s_w - 1 and 0 <= cuv[1] <= s_h - 1
-        y = heatmap(s_h, s_w, cuv if inside else None)
-        pos = np.zeros((s_h, s_w), np.float32)
-        if inside:
-            pos[int(round(cuv[1])), int(round(cuv[0]))] = 1.0
-        t = lambda a_: torch.from_numpy(np.ascontiguousarray(a_))
-        return t(x), t(y)[None], t(pos)[None], t(m)[None]
+        return sample(x, self.mask[c], uv, self.crop, self.train, self.rng)
+
+
+def sample(x, m, uv, crop, train, rng):
+    """(input, target heatmap, positive pixel, valid mask) tensors from an input stack x (6,H,W),
+    its valid mask m (H,W) and the ball's pixel uv (or None). Training: a crop (with the ball in
+    it BALL_IN_CROP of the time), a random mirror and a lighting change; else all of it as is."""
+    H, W = x.shape[1:]
+    x0 = y0 = 0
+    s_w, s_h = W, H
+    if train:
+        s = s_w = s_h = crop
+        if uv is not None and rng.random() < BALL_IN_CROP:
+            x0 = int(np.clip(uv[0] - rng.integers(8, s - 8), 0, W - s))
+            y0 = int(np.clip(uv[1] - rng.integers(8, s - 8), 0, H - s))
+        else:
+            x0, y0 = int(rng.integers(0, W - s + 1)), int(rng.integers(0, H - s + 1))
+        x, m = x[:, y0:y0 + s, x0:x0 + s].copy(), m[y0:y0 + s, x0:x0 + s].copy()
+    cuv = None if uv is None else (uv[0] - x0, uv[1] - y0)
+    if train and rng.random() < 0.5:                     # mirror: a ball is a ball either way
+        x, m = x[:, :, ::-1].copy(), m[:, ::-1].copy()
+        if cuv is not None:
+            cuv = (s_w - 1 - cuv[0], cuv[1])
+    if train:                                            # lighting: same gain/offset for all frames
+        a, b = rng.uniform(0.8, 1.2), rng.uniform(-0.08, 0.08)
+        x[:4] = np.clip(a * x[:4] + b, 0.0, 1.0)
+        x[4:] *= a
+    inside = cuv is not None and 0 <= cuv[0] <= s_w - 1 and 0 <= cuv[1] <= s_h - 1
+    y = heatmap(s_h, s_w, cuv if inside else None)
+    pos = np.zeros((s_h, s_w), np.float32)
+    if inside:
+        pos[int(round(cuv[1])), int(round(cuv[0]))] = 1.0
+    t = lambda a_: torch.from_numpy(np.ascontiguousarray(a_))
+    return t(x), t(y)[None], t(pos)[None], t(m)[None]
+
+
+class StoredImages(torch.utils.data.Dataset):
+    """Labelled camera images whose network inputs were stored already built (build-training, for
+    a moving robot: neighbouring frames and background warped into the frame's view), each as an
+    .npz of a region around the label: grey prev, cur, next, background (uint8), mask, label."""
+
+    def __init__(self, files, crop=CROP, train=True, seed=0):
+        self.files, self.crop, self.train = list(files), crop, train
+        self.rng = np.random.default_rng(seed)
+        self.items = []
+        for f in self.files:
+            with np.load(f) as z:
+                vis = bool(z["visible"])
+                self.items.append((str(z["cam"]), int(z["pair"]),
+                                   {"visible": vis, "u": float(z["u"]) if vis else None,
+                                    "v": float(z["v"]) if vis else None, "source": "human"}))
+
+    def __len__(self):
+        return len(self.files)
+
+    def load(self, i):
+        """(input (6,h,w), mask (h,w), uv in the region or None)."""
+        with np.load(self.files[i]) as z:
+            g = [z[n].astype(np.float32) / 255.0 for n in ("prev", "cur", "next", "bg")]
+            x = np.stack([*g, np.abs(g[1] - g[0]), np.abs(g[1] - g[2])]).astype(np.float32)
+            uv = (float(z["u"]), float(z["v"])) if bool(z["visible"]) else None
+            return x, z["mask"].astype(np.float32), uv
+
+    def __getitem__(self, i):
+        x, m, uv = self.load(i)
+        return sample(x, m, uv, self.crop, self.train, self.rng)

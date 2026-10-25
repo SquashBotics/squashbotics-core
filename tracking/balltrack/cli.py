@@ -27,7 +27,10 @@ def main(argv=None):
     s.add_argument("--also", nargs="*", default=[], metavar="TAKE[:SEGMENT]", help="more labelled takes")
     s.add_argument("--init", help="detector.pt to start from (fine-tune)")
     s.add_argument("--out", required=True, help="where to save the best model")
-    s.add_argument("--epochs", type=int, default=12)
+    s.add_argument("--epochs", type=int, default=8)
+    s.add_argument("--lr", type=float, default=1e-4)
+    s.add_argument("--stored", nargs="*", default=[], help="directories of stored inputs (courtloc build-training)")
+    s.add_argument("--weights", nargs="*", type=float, help="per source, in order (take, --also..., --stored...)")
     s = sub.add_parser("pick-frames", help="clips worth labelling: where the detector goes wrong "
                                            "(after detect, track, fit) -> labels/frames.json")
     s.add_argument("take")
@@ -233,11 +236,18 @@ def main(argv=None):
             print(f"wrote {take.out_dir / (name + '.json')}")
         elif a.cmd == "train-multi":
             from pathlib import Path
-            from .net.multi import train_multi
-            takes = [take] + [Take(*(x.split(":", 1) if ":" in x else (x, None))) for x in a.also]
-            r = train_multi(takes, Path(a.out), init=a.init, epochs=a.epochs)
+            from .net.multi import Source, train_multi
+            ws = list(a.weights or [])
+            w = lambda i: ws[i] if i < len(ws) else 1.0
+            srcs = [Source.take(take, w(0))]
+            for x in a.also:
+                srcs.append(Source.take(Take(*(x.split(":", 1) if ":" in x else (x, None))), w(len(srcs))))
+            for d in a.stored:
+                srcs.append(Source.stored(Path(d), w(len(srcs))))
+            r = train_multi(srcs, Path(a.out), init=a.init, epochs=a.epochs, lr=a.lr)
             b = r["best"]
-            print(f"best: epoch {b['epoch']}, worst take's held-out score {b['worst']:.3f} -> {a.out}")
+            print(f"best: epoch {b['epoch']}, threshold {b['thr']}, worst source's held-out score "
+                  f"{b['worst']:.3f} -> {a.out}")
         elif a.cmd == "pick-frames":
             from .label.pick import pick, write
             clips, ev = pick(take, a.n, seed=a.seed)
