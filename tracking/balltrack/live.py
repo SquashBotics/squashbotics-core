@@ -341,12 +341,14 @@ class LiveBall:
                 "pixels_vs_whole_frames": round(tm["pixels"] / n / (2 * self.W * self.H), 3)}
 
 
-def run_take(take, first=None, players=True, half=None, progress=print):
+def run_take(take, first=None, players=True, half=None, progress=print, detector=None):
     """LiveBall over a take's frames in order (reading frames from disk isn't timed).
+    detector: a detector.pt (default: the take's models/detector.pt).
     Returns ({pair: ball or None}, timing report)."""
+    from pathlib import Path
     from .net.infer import NetDetector
     from .players import UltralyticsPlayers
-    path = take.out_dir / "models" / "detector.pt"
+    path = Path(detector) if detector else take.out_dir / "models" / "detector.pt"
     if not path.is_file():
         raise FileNotFoundError(f"missing {path}")
     bgs = {}

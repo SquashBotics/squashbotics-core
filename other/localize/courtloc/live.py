@@ -41,7 +41,7 @@ from balltrack.live import STEP, LiveBall      # noqa: E402
 from balltrack.court import LENGTH, WIDTH        # noqa: E402
 from balltrack.net.data import make_input       # noqa: E402
 
-FIXTURE_M = 0.03         # a track this still (m)...
+FIXTURE_M = 0.06         # a track this still (m)... (detections wobble a few cm)
 FIXTURE_FRAMES = 6       # ...this many frames...
 SURFACE_M = 0.06         # ...this close to the floor or a wall is a fixture, not a ball
 POSE_EVERY = 4            # the localizer's full fit every this many pairs, its prediction between
