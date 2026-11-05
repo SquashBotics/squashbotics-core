@@ -209,12 +209,18 @@ def main(argv=None):
     s.add_argument("--rig", help="rig.json (default: <take>/localize/rig.json)")
     s.add_argument("--court", help="court.json from survey (default: regulation lines)")
     s.add_argument("--no-players", action="store_true")
+    s.add_argument("--no-videos", action="store_true", help="skip the synced videos (not labelling by hand)")
     s = sub.add_parser("build-training", help="network inputs (warped, as live) at a label-take's labels")
     s.add_argument("take")
     s.add_argument("--labels", required=True, help="the label-take directory, labelled")
     s.add_argument("--out", required=True, help="directory for the .npz inputs")
+    s.add_argument("--fit-labels", action="store_true", help="use fit-labels' labels (source fit)")
     s.add_argument("--rig", help="rig.json (default: <take>/localize/rig.json)")
     s.add_argument("--court", help="court.json from survey (default: regulation lines)")
+    s = sub.add_parser("fit-labels", help="labels from the physics fit on a (no-videos) label-take")
+    s.add_argument("take")
+    s.add_argument("--labels", required=True, help="the label-take directory")
+    s.add_argument("--split", default="train", help="train, or val for a held-out stretch")
     s = sub.add_parser("fit-ball", help="the ball tracker's physics fit on a `play --detector` ball")
     s.add_argument("take")
     s.add_argument("--played", required=True, help="the play output directory")
@@ -279,6 +285,10 @@ def main(argv=None):
                   players, corners=not a.no_corners, log=lambda m: print(m, file=sys.stderr))
         print(json.dumps(rep, indent=1))
         return 0
+    if a.cmd == "fit-labels":
+        from .fitlabels import fit_labels
+        print(json.dumps(fit_labels(take, Path(a.labels), a.split, log=lambda m: print(m, file=sys.stderr)), indent=1))
+        return 0
     if a.cmd in ("label-take", "build-training"):
         from . import labelling                      # (puts the ball tracker on the path)
         rig, nominal = load_rig(a.rig or out / "rig.json")
@@ -291,10 +301,12 @@ def main(argv=None):
                 from balltrack.players import UltralyticsPlayers
                 players = UltralyticsPlayers()
             rep = labelling.label_take(take, rig, nominal, crt, a.from_s, a.to_s, Path(a.out),
-                                       NetDetector(a.detector), players, log=log)
+                                       NetDetector(a.detector), players, log=log,
+                                       videos=not a.no_videos)
             print(json.dumps(rep, indent=1))
         else:
-            saved = labelling.build_training(take, rig, nominal, crt, Path(a.labels), Path(a.out), log=log)
+            saved = labelling.build_training(take, rig, nominal, crt, Path(a.labels), Path(a.out), log=log,
+                                             sources=("fit",) if a.fit_labels else ("human",))
             print(f"{len(saved)} inputs -> {a.out}")
         return 0
     if a.cmd == "fit-ball":

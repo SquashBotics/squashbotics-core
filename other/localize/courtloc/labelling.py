@@ -41,12 +41,14 @@ def _pair_map(take, take_dir):
     return {p: sub[int(f0)] for p, f0 in enumerate(take.pairs[:, 0]) if int(f0) in sub}
 
 
-def label_take(take, rig, nominal, crt, t0, t1, out, net, players=None, log=print):
+def label_take(take, rig, nominal, crt, t0, t1, out, net, players=None, log=print, videos=True):
+    """videos=False: no synced videos (nothing to look at in the label tool; enough for fit labels)."""
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     rows, off = subset_pairs(take.dir, out, t0, t1)
-    log(f"{len(rows)} frame pairs; building synced videos")
-    synced_videos(take.dir, out, rows)
+    if videos:
+        log(f"{len(rows)} frame pairs; building synced videos")
+        synced_videos(take.dir, out, rows)
     info = json.loads((take.dir / "info.json").read_text())
     info["subset"] = {"from_take": take.dir.name, "t0": t0, "t1": t1, "offset_ns": off,
                       "pairs": len(rows), "moving": True}
@@ -85,6 +87,9 @@ def label_take(take, rig, nominal, crt, t0, t1, out, net, players=None, log=prin
     # cameras.json (the label tool's epipolar curves; the robot moves, so only roughly right):
     # the pair in the middle with a pose.
     ok = [k for k in range(n) if np.isfinite(rv[0][k]).all()]
+    if not videos:
+        return {"pairs": n, "tracked": sum(v is not None for v in stereo.values()), "fitted": len(fitted),
+                "out": str(out), "segment": SEGMENT}
     mid = ok[len(ok) // 2]
     save_cameras(seg / "cameras.json", {f"cam{c}": Camera(take.lens(c).K, take.lens(c).dist, rv[c][mid], tv[c][mid],
                                                           tuple(take.lens(c).size)) for c in (0, 1)},
@@ -109,8 +114,10 @@ class _Replay(LiveRobot):
             self.save(self, k)
 
 
-def build_training(take, rig, nominal, crt, label_dir, out, corners=True, seed=0, log=print):
-    """Replays the label take's stretch and saves REGION-px inputs at its human labels."""
+def build_training(take, rig, nominal, crt, label_dir, out, corners=True, seed=0, log=print,
+                   sources=("human",)):
+    """Replays the label take's stretch and saves REGION-px inputs at its labels of `sources`
+    ("human": clicked; "fit": fit-labels)."""
     label_dir, out = Path(label_dir), Path(out)
     out.mkdir(parents=True, exist_ok=True)
     seg = label_dir / "track" / SEGMENT
@@ -121,10 +128,10 @@ def build_training(take, rig, nominal, crt, label_dir, out, corners=True, seed=0
     want = {}
     for c in CAMS:
         for k, r in store.data[c].items():
-            if r["source"] == "human" and k in inv:
+            if r["source"] in sources and k in inv:
                 want.setdefault(inv[k], []).append((c, k, r))
     if not want:
-        raise ValueError(f"no human labels in {seg / 'labels'}")
+        raise ValueError(f"no {'/'.join(sources)} labels in {seg / 'labels'}")
     rng = np.random.default_rng(seed)
     lenses = [take.lens(0), take.lens(1)]
     masks = masks_for(take)
