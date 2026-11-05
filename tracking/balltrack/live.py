@@ -113,6 +113,8 @@ def tiles(W, H, side=SIDES[-1]):
 
 
 class LiveBall:
+    stereo_err = 3.0      # px: worst reprojection error of a stereo pair (as the ball tracker's detect)
+
     """Feed frame pairs in order with push(); each call returns the ball for the frame STEP
     pairs earlier ({cam0, cam1, X, p, value, track}, None, or "pending" for the first STEP)."""
 
@@ -225,7 +227,7 @@ class LiveBall:
             return s["pairs"]
         g = {c: [x for x in cands[c] if self._in_gate(c, x[:2])] for c in CAMS}
         pairs = list(s["pairs"])
-        for m in match_candidates(g["cam0"], g["cam1"], self.cams["cam0"], self.cams["cam1"]):
+        for m in match_candidates(g["cam0"], g["cam1"], self.cams["cam0"], self.cams["cam1"], max_err=self.stereo_err):
             a, b = g["cam0"][m["i"]], g["cam1"][m["j"]]
             p = {"cam0": [float(a[0]), float(a[1])], "cam1": [float(b[0]), float(b[1])], "X": m["X"],
                  "value": max(float(a[2] * b[2]), GATE_VALUE), "gated": True}
@@ -300,7 +302,7 @@ class LiveBall:
         if self.scene is not None:
             scene = self.scene
             adjust = lambda X, uv: ball_factor(scene, X, uv)
-        s = pick_suggestion(cands, probs, self.cams, adjust=adjust, min_pair=NET_MIN_PAIR)
+        s = pick_suggestion(cands, probs, self.cams, adjust=adjust, min_pair=NET_MIN_PAIR, max_err=self.stereo_err)
         new = self._unpaired(kj, cands, s)
         if new:
             # Look for their partners now, not a frame later: a second, small network call.
@@ -318,7 +320,7 @@ class LiveBall:
                                                                         for a, b, _ in cands[c])],
                                   key=lambda x: -x[2])[:KEEP_PAIRS]
             probs = {c: np.array([x[2] for x in cands[c]], np.float32) for c in CAMS}
-            s = pick_suggestion(cands, probs, self.cams, adjust=adjust, min_pair=NET_MIN_PAIR)
+            s = pick_suggestion(cands, probs, self.cams, adjust=adjust, min_pair=NET_MIN_PAIR, max_err=self.stereo_err)
             new = self._unpaired(kj, cands, s)
         self.last_cands = cands                          # this frame's peaks per camera
         self.leads = sorted(new + [l for l in self.leads if kj - l[0] < LEAD_AGE],

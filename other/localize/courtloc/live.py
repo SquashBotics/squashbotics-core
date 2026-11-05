@@ -68,6 +68,7 @@ def _on_surface(X):
 
 
 class LiveRobot(LiveBall):
+    stereo_err = float(__import__("os").environ.get("LIVE_STEREO_ERR", 3.0))   # (moving: poses predicted between fits)
     def __init__(self, lenses, rig, masks, net, players=None, half=None):
         self.lenses, self.rig = lenses, rig
         self.warpers = [Warper(l) for l in lenses]
