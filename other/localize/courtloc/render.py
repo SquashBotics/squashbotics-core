@@ -241,3 +241,103 @@ def trajectory(recs, path, ppm=70, every=60):
         cv2.putText(img, f"{t1:.1f}s", (w - pad - 40, y0 + strip + 2), cv2.FONT_HERSHEY_SIMPLEX,
                     0.4, (60, 60, 60), 1, cv2.LINE_AA)
     cv2.imwrite(str(path), img)
+
+
+class CourtPanel3D(CourtPanel):
+    """The same panel in 3D: the court seen from behind and above the back wall (front wall at
+    the far end), so the ball is drawn where it really is, height included: the ball with its
+    shadow on the floor and a line down to it, its recent path in 3D (coloured by height, as on
+    the top-down panel), and the robot on the floor with its heading. Same size and readout."""
+    EYE = np.array([court.WIDTH / 2 + 0.5, 6.0, court.LENGTH + 6.5])     # (x, height, z) m
+    LOOK = np.array([court.WIDTH / 2, 0.9, court.LENGTH * 0.40])
+    F = 455.0                                                            # px focal length
+    VIEW_H = 470                                                         # px: the 3D view's height
+
+    def __init__(self):
+        fwd = self.LOOK - self.EYE
+        fwd /= np.linalg.norm(fwd)
+        right = np.cross(fwd, [0.0, 1.0, 0.0])
+        right /= np.linalg.norm(right)
+        up = np.cross(right, fwd)
+        self.Rv = np.stack([right, -up, fwd])          # world -> view (x right, y down, z ahead)
+        super().__init__()
+
+    def p3(self, x, y, z):
+        """World (x, height, z) -> panel pixel (floats)."""
+        c = self.Rv @ (np.array([x, y, z], float) - self.EYE)
+        return self.W / 2 + self.F * c[0] / c[2], self.VIEW_H * 0.40 + self.F * c[1] / c[2]
+
+    def q(self, x, y, z):
+        u, v = self.p3(x, y, z)
+        return int(round(u)), int(round(v))
+
+    def _poly(self, img, pts, col, alpha=1.0):
+        poly = np.array([self.q(*p) for p in pts], np.int32)
+        if alpha >= 1:
+            cv2.fillPoly(img, [poly], col, cv2.LINE_AA)
+        else:
+            over = img.copy()
+            cv2.fillPoly(over, [poly], col, cv2.LINE_AA)
+            cv2.addWeighted(over, alpha, img, 1 - alpha, 0, dst=img)
+
+    def _court(self):
+        W_, L_ = court.WIDTH, court.LENGTH
+        img = np.full((self.H, self.W, 3), 32, np.uint8)
+        top_front, top_back = 4.57, 2.13
+        self._poly(img, [(0, 0, 0), (W_, 0, 0), (W_, top_front, 0), (0, top_front, 0)], (150, 160, 170))   # front wall
+        for x in (0, W_):                                                                                 # side walls
+            self._poly(img, [(x, 0, 0), (x, 0, L_), (x, top_back, L_), (x, top_front, 0)], (120, 128, 136), 0.55)
+        self._poly(img, [(0, 0, 0), (W_, 0, 0), (W_, 0, L_), (0, 0, L_)], (175, 200, 220))                  # floor
+        for name, (a, b) in court.LINES.items():
+            col = (50, 50, 190) if name.startswith(("box", "tin", "front_out", "side_out", "back_out")) else (70, 70, 70)
+            cv2.line(img, self.q(*a), self.q(*b), col, 2, cv2.LINE_AA)
+        for a, b in [((0, 0, 0), (0, 0, L_)), ((W_, 0, 0), (W_, 0, L_)), ((0, 0, L_), (W_, 0, L_)),
+                     ((0, 0, 0), (W_, 0, 0)), ((0, 0, 0), (0, top_front, 0)), ((W_, 0, 0), (W_, top_front, 0))]:
+            cv2.line(img, self.q(*a), self.q(*b), (90, 90, 90), 1, cv2.LINE_AA)
+        _text(img, "FRONT WALL", self.q(W_ / 2 - 0.9, top_front + 0.25, 0), 0.5, (230, 230, 230))
+        _text(img, "3D view from behind the court", (10, self.VIEW_H - 8), 0.42, (190, 190, 190))
+        self.oy = self.VIEW_H - (court.LENGTH * self.PPM + 40) + 32       # (readout below the view)
+        return img
+
+    def _ball(self, img):
+        col = lambda y: (0, int(np.clip(215 - 60 * y, 40, 215)), 255)
+        pts = list(self.ball_trail)
+        for a, b in zip(pts, pts[1:]):
+            if b[0] - a[0] < 0.05:
+                cv2.line(img, self.q(a[1], 0, a[3]), self.q(b[1], 0, b[3]), (120, 135, 150), 1, cv2.LINE_AA)
+                cv2.line(img, self.q(*a[1:]), self.q(*b[1:]), col(b[2]), 2, cv2.LINE_AA)
+        if self.ball is not None:
+            x, y, z = self.ball
+            y = max(y, 0.0)
+            s = self.q(x, 0, z)
+            depth = (self.Rv @ (np.array([x, y, z]) - self.EYE))[2]
+            r = int(np.clip(self.F * 0.09 / max(depth, 0.5), 4, 12))          # (drawn ~3x size)
+            cv2.ellipse(img, s, (r + 2, max(2, (r + 2) // 3)), 0, 0, 360, (90, 100, 110), -1, cv2.LINE_AA)
+            c = self.q(x, y, z)
+            cv2.line(img, s, c, (60, 60, 60), 1, cv2.LINE_AA)
+            cv2.circle(img, c, r, col(y), -1, cv2.LINE_AA)
+            cv2.circle(img, c, r, (20, 20, 20), 1, cv2.LINE_AA)
+
+    def image(self, rec):
+        img = self.base.copy()
+        pts = list(self.trail)
+        for i in range(1, len(pts)):
+            f = i / len(pts)
+            col = tuple(int(c * f + 205 * (1 - f)) for c in (40, 160, 40))
+            cv2.line(img, self.q(pts[i - 1][1], 0, pts[i - 1][2]), self.q(pts[i][1], 0, pts[i][2]), col, 2, cv2.LINE_AA)
+        good = rec if rec.ok else self.last_good
+        if good is not None and np.isfinite(good.xyz[0]):
+            self._robot3d(img, good, (30, 190, 30) if rec.ok else (150, 150, 150))
+        self._ball(img)
+        self._readout(img, rec)
+        return img
+
+    def _robot3d(self, img, rec, col):
+        x, h, z = rec.xyz
+        yaw = np.radians(rec.yaw)
+        base = self.q(x, 0, z)
+        cv2.line(img, base, self.q(x, h, z), col, 3, cv2.LINE_AA)                       # mast to the cameras
+        cv2.arrowedLine(img, self.q(x, h, z), self.q(x + 0.6 * np.sin(yaw), h, z - 0.6 * np.cos(yaw)), col, 2,
+                        cv2.LINE_AA, tipLength=0.35)
+        cv2.circle(img, base, 6, col, -1, cv2.LINE_AA)
+        cv2.circle(img, base, 6, (20, 20, 20), 1, cv2.LINE_AA)

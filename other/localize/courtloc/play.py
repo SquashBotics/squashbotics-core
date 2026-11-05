@@ -19,7 +19,7 @@ import numpy as np
 
 from .ball import HALF, BallFinder, to_ball_camera
 from .calib import masks_for
-from .render import CourtPanel, frame
+from .render import CourtPanel, CourtPanel3D, frame
 from .track import Tracker
 
 VIDEO_FPS = 30
@@ -28,12 +28,12 @@ BALL_FIELDS = ["pair", "t", "seen", "x", "y", "z", "u0", "v0", "u1", "v1", "trac
 
 
 def play(take, rig, nominal, crt, out, start=0, stop=None, corners=True, log=print, net=None,
-         players=None):
+         players=None, top_down=False):
     lenses = [take.lens(0), take.lens(1)]
     masks = masks_for(take)
     trk = Tracker(lenses, rig, masks, nominal, court=crt, corners=corners)
     finder = BallFinder(lenses, rig, masks, net, players)
-    panel = CourtPanel()
+    panel = CourtPanel() if top_down else CourtPanel3D()
     out.mkdir(parents=True, exist_ok=True)
     writer = cv2.VideoWriter(str(out / "play.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), VIDEO_FPS,
                              (1920 + CourtPanel.W, 600))
@@ -118,7 +118,7 @@ def main(a, take, rig, nominal, crt, out):
             from balltrack.players import UltralyticsPlayers   # its models/yolo11s-*.pt
             players = UltralyticsPlayers()
     s = play(take, rig, nominal, crt, out, a.start, a.stop, corners=not a.no_corners,
-             log=lambda m: print(m, file=sys.stderr), net=net, players=players)
+             log=lambda m: print(m, file=sys.stderr), net=net, players=players, top_down=a.top_down)
     print(json.dumps(s, indent=1))
     print(f"wrote {out / 'play.mp4'} and {out / 'ball.csv'}")
     return 0

@@ -19,7 +19,7 @@ import numpy as np
 
 from .ball import from_ball_frame, to_ball_camera
 from .calib import masks_for
-from .render import CourtPanel, frame
+from .render import CourtPanel, CourtPanel3D, frame
 from .track import Tracker
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tracking"))
@@ -100,12 +100,12 @@ def load_played(take, play_dir):
 
 
 def compose(take, rig, nominal, crt, tracks, out, start_s, end_s, corners=True, log=print,
-            balls=None):
-    """tracks: SquashBot's per-camera pixel tracks, triangulated here with the localizer's
+            balls=None, top_down=False):
+    """top_down: the flat court map instead of the 3D view. tracks: SquashBot's per-camera pixel tracks, triangulated here with the localizer's
     poses; or balls: the ball tracker's 3D results (load_balltrack), used as they are."""
     lenses = [take.lens(0), take.lens(1)]
     trk = Tracker(lenses, rig, masks_for(take), nominal, court=crt, corners=corners)
-    panel = CourtPanel()
+    panel = CourtPanel() if top_down else CourtPanel3D()
     t_pairs = np.array([take.pair_time(p) for p in range(len(take.pairs))])
     p0 = int(np.searchsorted(t_pairs, start_s))
     p1 = int(np.searchsorted(t_pairs, end_s))
@@ -181,7 +181,8 @@ def main(a, take, rig, nominal, crt, out):
             d = pickle.load(open(path, "rb"))
             tracks.append(PixelTrack(d["samples"]))
     s = compose(take, rig, nominal, crt, tracks, out, a.start_s, a.end_s,
-                corners=not a.no_corners, log=lambda m: print(m, file=sys.stderr), balls=balls)
+                corners=not a.no_corners, log=lambda m: print(m, file=sys.stderr), balls=balls,
+                top_down=a.top_down)
     print(json.dumps(s, indent=1))
     print(f"wrote {out / 'compose.mp4'} and {out / 'ball3d.csv'}")
     return 0

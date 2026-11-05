@@ -166,6 +166,7 @@ def main(argv=None):
                                       "default: motion blobs, no model")
     s.add_argument("--no-players", action="store_true",
                    help="with --detector: skip the player check (YOLO, the ball tracker's models/)")
+    s.add_argument("--top-down", action="store_true", help="the flat court map, not the 3D view")
     s = sub.add_parser("squashbot-track",
                        help="SquashBot's ball tracking on both cameras -> cam0.pkl, cam1.pkl")
     s.add_argument("take")
@@ -190,6 +191,7 @@ def main(argv=None):
     s.add_argument("--court", help="court.json from survey (default: regulation lines)")
     s.add_argument("--out", help="output directory (default: <take>/localize)")
     s.add_argument("--no-corners", action="store_true", help="fit the painted lines only")
+    s.add_argument("--top-down", action="store_true", help="the flat court map, not the 3D view")
     s = sub.add_parser("live", help="the real-time pipeline for a moving robot: pose + ball, "
                                     "searching small crops -> ball.csv, balltrack.json, live.json")
     s.add_argument("take")
