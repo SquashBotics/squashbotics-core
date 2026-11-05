@@ -95,7 +95,7 @@ class LiveRobot(LiveBall):
         picked = [self.keys[-b] for b in back if b <= len(self.keys)]
         self.picked = picked if len(picked) >= MIN_KEYS else []
         near = {e[0]: e for e in self.past}
-        self.near = [near[k - n] for n in NEAR if k - n in near]
+        self.near = [near[k - n] for n in NEAR if k - n in near and near[k - n][2] is not None]   # (some pairs had no pose)
         key = tuple(p[0] for p in self.picked)
         if key and key != self.bg_key:
             # The keyframes changed (every KEY_EVERY pairs): their median once, whole frame, in
