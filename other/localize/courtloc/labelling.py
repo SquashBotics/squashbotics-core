@@ -130,6 +130,14 @@ def build_training(take, rig, nominal, crt, label_dir, out, corners=True, seed=0
         for k, r in store.data[c].items():
             if r["source"] in sources and k in inv:
                 want.setdefault(inv[k], []).append((c, k, r))
+    negs = []
+    nf = seg / "labels" / "negatives.json"
+    if "fit" in sources and nf.is_file():                    # fit-labels' look-alikes
+        nd = json.loads(nf.read_text())
+        for d in nd["negatives"]:
+            if d["pair"] in inv:
+                want.setdefault(inv[d["pair"]], []).append((d["cam"], d["pair"], {**d, "neg": True, "split": nd["split"]}))
+                negs.append(d)
     if not want:
         raise ValueError(f"no {'/'.join(sources)} labels in {seg / 'labels'}")
     rng = np.random.default_rng(seed)
@@ -140,6 +148,9 @@ def build_training(take, rig, nominal, crt, label_dir, out, corners=True, seed=0
 
     def save(live, p):
         for c, k, r in want[p]:
+            if r.get("neg"):
+                _save_negative(live, c, k, r, rng, out, saved, W, H)
+                continue
             if r["visible"]:
                 cx, cy = r["u"] + rng.integers(-REGION // 3, REGION // 3), r["v"] + rng.integers(-REGION // 3, REGION // 3)
             else:
@@ -170,6 +181,24 @@ def build_training(take, rig, nominal, crt, label_dir, out, corners=True, seed=0
             log(f"pair {pair}: {len(saved)} inputs saved")
     log(f"{len(saved)} inputs saved in {out}")
     return saved
+
+
+def _save_negative(live, c, k, r, rng, out, saved, W, H, tries=8):
+    """A no-ball REGION-px square around a look-alike, the ball (8 px margin) outside it."""
+    for _ in range(tries):
+        cx, cy = r["u"] + rng.integers(-REGION // 6, REGION // 6), r["v"] + rng.integers(-REGION // 6, REGION // 6)
+        x0 = int(np.clip(cx - REGION // 2, 0, W - REGION))
+        y0 = int(np.clip(cy - REGION // 2, 0, H - REGION))
+        if not (x0 - 8 <= r["ball_u"] < x0 + REGION + 8 and y0 - 8 <= r["ball_v"] < y0 + REGION + 8):
+            break
+    else:
+        return
+    x, mask = live._input(c, (x0, y0, x0 + REGION, y0 + REGION), live.frames_now)
+    g = lambda i: np.clip(np.round(x[i] * 255), 0, 255).astype(np.uint8)
+    f = out / f"{c}_{k:06d}_neg.npz"
+    np.savez_compressed(f, prev=g(0), cur=g(1), next=g(2), bg=g(3), mask=mask > 0, cam=c, pair=k,
+                        visible=False, u=-1.0, v=-1.0, split=r["split"])
+    saved.append(f)
 
 
 class _NoNet:

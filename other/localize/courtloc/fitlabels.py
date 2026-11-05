@@ -14,7 +14,12 @@ missed (blur, the racket). Those positions are labels, kept only where they're t
   cameras: the robot moves).
 
 Supported frames are thinned to every STRIDE-th (neighbours look alike); gap frames are all kept:
-they are the ones the detector gets wrong. Writes the label take's labels/cam{0,1}.csv (source
+they are the ones the detector gets wrong.
+
+The fit also says where the ball is NOT: in a fitted frame, a strong peak far from it is a
+look-alike (a shoe, a line, a racket); up to NEG_PER_POS of them per label, strongest first, are
+written to labels/negatives.json for build-training (a no-ball region around each, the ball
+outside it). Writes the label take's labels/cam{0,1}.csv (source
 "fit") and labels/frames.json (clips of consecutive pairs, all `split`), for build-training.
 """
 import csv
@@ -36,6 +41,9 @@ MAX_GAP = 3
 STRIDE = 2
 EDGE_PX = 12
 CLIP = 6
+LOOKALIKE = 0.15        # a peak this strong, LOOKALIKE_PX from where the ball is, is a false alarm
+LOOKALIKE_PX = 40.0
+NEG_PER_POS = 0.5       # look-alikes kept per ball label (strongest first)
 
 
 def fit_labels(take, label_dir, split="train", log=print):
@@ -91,6 +99,20 @@ def fit_labels(take, label_dir, split="train", log=print):
                 if p in cand:
                     keep[p] = cand[p][0]
     gaps = sum(1 for p in keep if not cand[p][1])
+    peaks = json.loads((live / "balltrack.json").read_text()).get("cams", {})
+    negs = []
+    for p, (uv, _, _) in cand.items():
+        for c in CAMS:
+            for q in peaks.get(str(p), {}).get(c, []):
+                if q[2] >= LOOKALIKE and np.hypot(q[0] - uv[c][0], q[1] - uv[c][1]) >= LOOKALIKE_PX:
+                    negs.append({"pair": to_sub[p], "cam": c, "u": q[0], "v": q[1], "score": q[2],
+                                 "ball_u": uv[c][0], "ball_v": uv[c][1]})
+    negs.sort(key=lambda n: -n["score"])
+    seen, kept_negs = set(), []
+    for n in negs:                                   # (one per camera image)
+        if (n["pair"], n["cam"]) not in seen and len(kept_negs) < NEG_PER_POS * 2 * len(keep):
+            seen.add((n["pair"], n["cam"]))
+            kept_negs.append(n)
     lab = label_dir / "track" / SEGMENT / "labels"
     lab.mkdir(parents=True, exist_ok=True)
     rows = sorted((to_sub[p], uv) for p, uv in keep.items())
@@ -100,6 +122,7 @@ def fit_labels(take, label_dir, split="train", log=print):
             w.writerow(["pair", "visible", "u", "v", "source"])
             for k, uv in rows:
                 w.writerow([k, 1, f"{uv[c][0]:.3f}", f"{uv[c][1]:.3f}", "fit"])
+    (lab / "negatives.json").write_text(json.dumps({"split": split, "negatives": kept_negs}))
     ks = [k for k, _ in rows]
     clips, cur = [], []
     for k in ks:
@@ -111,7 +134,7 @@ def fit_labels(take, label_dir, split="train", log=print):
         clips.append(cur)
     (lab / "frames.json").write_text(json.dumps({"clips": [
         {"clip": i, "start": c[0], "pairs": c, "kind": "fit", "split": split} for i, c in enumerate(clips)]}))
-    rep = {"labels": len(rows), "from_gaps": gaps, "supported_frames": len(sup), "fitted_frames": len(fit["frames"]),
+    rep = {"labels": len(rows), "from_gaps": gaps, "supported_frames": len(sup), "negatives": len(kept_negs), "lookalikes": len(negs), "fitted_frames": len(fit["frames"]),
            "flights_ok": len(ok_flight), "flights": len(fit["flights"])}
     log(json.dumps(rep))
     return rep
