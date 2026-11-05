@@ -17,7 +17,8 @@ Supported frames are thinned to every STRIDE-th (neighbours look alike); gap fra
 they are the ones the detector gets wrong.
 
 The fit also says where the ball is NOT: in a fitted frame, a strong peak far from it is a
-look-alike (a shoe, a line, a racket); up to NEG_PER_POS of them per label, strongest first, are
+look-alike (a shoe, a line, a racket) where the tracker saw the ball on the fit there too
+(unsupported fitted frames, around hits, can be wrong: the real ball then looks like a look-alike); up to NEG_PER_POS of them per label, strongest first, are
 written to labels/negatives.json for build-training (a no-ball region around each, the ball
 outside it). Writes the label take's labels/cam{0,1}.csv (source
 "fit") and labels/frames.json (clips of consecutive pairs, all `split`), for build-training.
@@ -101,7 +102,9 @@ def fit_labels(take, label_dir, split="train", log=print):
     gaps = sum(1 for p in keep if not cand[p][1])
     peaks = json.loads((live / "balltrack.json").read_text()).get("cams", {})
     negs = []
-    for p, (uv, _, _) in cand.items():
+    for p, (uv, supported, _) in cand.items():
+        if not supported:        # (near a hit the fit can be off while the real ball is the "look-alike")
+            continue
         for c in CAMS:
             for q in peaks.get(str(p), {}).get(c, []):
                 if q[2] >= LOOKALIKE and np.hypot(q[0] - uv[c][0], q[1] - uv[c][1]) >= LOOKALIKE_PX:
