@@ -40,6 +40,7 @@ from .detect.rerank import KEEP_PAIRS, pick_suggestion
 from .net.data import make_input
 from .stereo import match_candidates
 from .net.infer import peaks
+from .net.model import fuse_for_inference
 from .take import CAMS
 from .track.online import NET, OnlineTracker
 
@@ -130,7 +131,10 @@ class LiveBall:
         self.history = np.zeros(len(self.tiles))      # recent balls per tile (camera 0, decaying)
         self.dev = torch.device(net.device)
         self.half = (self.dev.type in ("cuda", "mps")) if half is None else half
-        self.model = net.model.half() if self.half else net.model
+        model = net.model
+        if isinstance(model, torch.nn.Module):
+            model = fuse_for_inference(model).to(self.dev)        # (BatchNorm folded in: same output)
+        self.model = model.half() if self.half else model
         self.tracker = OnlineTracker(NET)
         self.buf = deque(maxlen=2 * STEP + 1)       # (k, {cam: BGR}) for k-2STEP .. k
         self.scene, self.since_players, self.leads, self.ball_gate = None, PLAYERS_EVERY, [], None
@@ -244,6 +248,11 @@ class LiveBall:
         return (make_input(*(f[c][y0:y1, x0:x1] for f in (*frames, self.bg))),
                 self.mask[c][y0:y1, x0:x1])
 
+    def _player_frames(self, k, images):
+        """The frames the player detector sees for frame k. (A subclass that searches grey
+        frames keeps the colour ones for this.)"""
+        return images
+
     def _begin(self, k, images, extra):
         """Before frame k is searched; False skips it. (A moving rig sets its cameras here.)"""
         return True
@@ -284,7 +293,8 @@ class LiveBall:
             return None
         if self.players is not None and self.since_players >= PLAYERS_EVERY:
             t0 = time.perf_counter()
-            fp = {c: self.players.detect(cur[c]) for c in CAMS}
+            src = self._player_frames(kj, cur)
+            fp = {c: self.players.detect(src[c]) for c in CAMS}
             self.scene = build_scene(fp["cam0"], fp["cam1"], self.cams["cam0"], self.cams["cam1"])
             self.since_players = 0
             tm["players"] += time.perf_counter() - t0

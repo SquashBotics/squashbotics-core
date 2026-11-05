@@ -30,6 +30,7 @@ import time
 from collections import deque
 from pathlib import Path
 
+import cv2
 import numpy as np
 
 from .ball import KEY_AGES, KEY_EVERY, KEY_KEEP, MIN_KEYS, FPS, Warper, from_ball_frame, to_ball_camera
@@ -45,15 +46,18 @@ FIXTURE_M = 0.06         # a track this still (m)... (detections wobble a few cm
 FIXTURE_FRAMES = 6       # ...this many frames...
 SURFACE_M = 0.06         # ...this close to the floor or a wall is a fixture, not a ball
 POSE_EVERY = 4            # the localizer's full fit every this many pairs, its prediction between
+PIPELINE = 3             # pairs the localizer may run ahead of the ball
+BOX_GRID = 8             # px: a crop's warp is computed on this grid (the court is planes: smooth)
 NEAR = (60, 40, 20)       # pairs back: the background where keyframes don't reach
 
 
 def _valid_median(x, ok):
-    """Per-pixel median of x (n, h, w, 3) over the n where ok (n, h, w); 0 where none are.
+    """Per-pixel median of x (n, h, w[, 3]) over the n where ok (n, h, w); 0 where none are.
     (np.nanmedian is ~10x slower.)"""
-    x = np.where(ok[..., None], x.astype(np.float32), np.inf)
+    ch = (lambda a: a[..., None]) if x.ndim == 4 else (lambda a: a)
+    x = np.where(ch(ok), x.astype(np.float32), np.inf)
     x.sort(axis=0)
-    n = ok.sum(0)[None, ..., None]
+    n = ch(ok.sum(0)[None])
     lo = np.take_along_axis(x, np.maximum((n - 1) // 2, 0), axis=0)[0]
     hi = np.take_along_axis(x, np.maximum(n // 2, 0), axis=0)[0]
     out = np.where(n[0] > 0, (lo + hi) / 2, 0)
@@ -71,15 +75,18 @@ class LiveRobot(LiveBall):
     stereo_err = float(__import__("os").environ.get("LIVE_STEREO_ERR", 3.0))   # (moving: poses predicted between fits)
     def __init__(self, lenses, rig, masks, net, players=None, half=None):
         self.lenses, self.rig = lenses, rig
-        self.warpers = [Warper(l) for l in lenses]
+        self.warpers = [Warper(l) for l in lenses]                       # whole frames (keyframes)
+        self.box_warpers = [Warper(l, grid=BOX_GRID) for l in lenses]    # the crops searched
         self.vmask = [m > 0 for m in masks]
         self.keys = deque(maxlen=KEY_KEEP)            # (pair, images, camera-0 pose)
         self.past = deque(maxlen=max(NEAR) + 1)       # (pair, images, camera-0 pose)
+        self.colour = deque(maxlen=2 * STEP + 2)       # (pair, BGR images): for the player detector
         h, w = masks[0].shape[:2]
         dummy = {f"cam{c}": np.zeros((h, w, 3), np.uint8) for c in (0, 1)}
         super().__init__({}, dummy, net, players, half)
         self.mask = {f"cam{c}": self.vmask[c].astype(np.float32) for c in (0, 1)}
-        self.timing["warp"] = 0.0
+        self.timing["warp"] = 0.0                      # crops' neighbours and background (inside "net")
+        self.timing["background"] = 0.0                # the keyframe median, once per KEY_EVERY pairs
         self.track_X, self.fixtures = {}, []
         self.bg_cache, self.bg_key = None, None           # recent X per track id; fixture points
 
@@ -109,10 +116,13 @@ class LiveRobot(LiveBall):
                     img[f"cam{ci}"], cur, self.rig.cam(ci, *ps), full, self.vmask[ci])
                 self.bg_cache[ci] = (self._median(warp), cur)
             self.bg_key = key
-            self.timing["warp"] += time.perf_counter() - t0
+            self.timing["background"] += time.perf_counter() - t0
         elif not key:
             self.bg_cache, self.bg_key = None, None
         return True
+
+    def _player_frames(self, k, images):
+        return next((im for kk, im in self.colour if kk == k), images)
 
     def _filter(self, k, pairs):
         return [p for p in pairs if not any(np.linalg.norm(np.subtract(p["X"], f)) < FIXTURE_M
@@ -139,7 +149,7 @@ class LiveRobot(LiveBall):
         t0 = time.perf_counter()
         ci = int(c[-1])
         cur = self.rig.cam(ci, *self.pose)
-        warp = lambda img, pose: self.warpers[ci].warp_box(img[ci] if isinstance(img, list) else img[c],
+        warp = lambda img, pose: self.box_warpers[ci].warp_box(img[ci] if isinstance(img, list) else img[c],
                                                           cur, self.rig.cam(ci, *pose), box, self.vmask[ci])
         x0, y0, x1, y1 = box
         prev, cur_img, nxt = frames
@@ -157,9 +167,9 @@ class LiveRobot(LiveBall):
         x0, y0, x1, y1 = box
         if self.bg_cache:
             img, src = self.bg_cache[ci]
-            return self.warpers[ci].warp_box(img, cur, src, box)[0]
+            return self.box_warpers[ci].warp_box(img, cur, src, box)[0]
         if not self.near:
-            return np.zeros((y1 - y0, x1 - x0, 3), np.uint8)
+            return np.zeros((y1 - y0, x1 - x0), np.uint8)
         return self._median(warp)
 
     def _median(self, warp):
@@ -180,7 +190,11 @@ class LiveRobot(LiveBall):
         return bg
 
     def push_pair(self, k, images, pose):
-        """images: {cam: BGR}; pose: camera-0 (R, t) or None. Returns push()'s result."""
+        """images: {cam: BGR}; pose: camera-0 (R, t) or None. Returns push()'s result.
+        Everything is searched and warped in grey (all the network sees): a third of the work
+        of colour; the colour frames are kept only for the player detector."""
+        self.colour.append((k, images))
+        images = {c: cv2.cvtColor(v, cv2.COLOR_BGR2GRAY) for c, v in images.items()}
         out = self.push(k, images, pose)
         self.past.append((k, images, pose))
         return out
@@ -196,23 +210,54 @@ def run(take, rig, nominal, crt, out, net, start, stop, players=None, corners=Tr
     rv = {c: np.full((n_pairs, 3), np.nan) for c in (0, 1)}
     tv = {c: np.full((n_pairs, 3), np.nan) for c in (0, 1)}
     tracked, poses, peaks = {}, {}, {}
-    t_pose, n_fit, seen = 0.0, 0, 0
+    seen, t_all = 0, 0.0
     fh = open(out / "ball.csv", "w", newline="")
     w = csv.DictWriter(fh, ["pair", "t", "seen", "x", "y", "z", "u0", "v0", "u1", "v1", "track", "value"])
     w.writeheader()
     t_wall = time.perf_counter()
-    for i, (pair, a0, a1) in enumerate(take.frames(start, stop)):
-        t = take.pair_time(pair)
+    # Two stages, as on the robot: the localizer (CPU) on a thread of its own, one pair ahead
+    # of the ball (network on the GPU), so their times overlap instead of adding up.
+    import queue
+    import threading
+    stat = {"pose": 0.0, "fits": 0}
+
+    def localized():
+        for i, (pair, a0, a1) in enumerate(take.frames(start, stop)):
+            t = take.pair_time(pair)
+            t0 = time.perf_counter()
+            if i % POSE_EVERY == 0 or trk.seed is None:
+                rec = trk.step(pair, t, [a0, a1])
+                pose = (rec.R, rec.t_vec) if rec.R is not None else None
+                stat["fits"] += 1
+            else:
+                pose = trk.predict(t) if trk.seed is not None else None
+            stat["pose"] += time.perf_counter() - t0
+            yield i, pair, a0, a1, pose
+
+    # (With the network on the CPU too, the stages share the cores and overlapping them only
+    # slows both: then one after the other.)
+    parallel = {"1": True, "0": False}.get(__import__("os").environ.get("LIVE_PARALLEL", ""), str(net.device) != "cpu")
+    if parallel:
+        q = queue.Queue(maxsize=PIPELINE)
+
+        def feed():
+            try:
+                for item in localized():
+                    q.put(item)
+            finally:
+                q.put(None)
+
+        th = threading.Thread(target=feed, daemon=True)
+        th.start()
+        items = iter(q.get, None)
+    else:
+        items = localized()
+    for item in items:
+        i, pair, a0, a1, pose = item
         t0 = time.perf_counter()
-        if i % POSE_EVERY == 0 or trk.seed is None:
-            rec = trk.step(pair, t, [a0, a1])
-            pose = (rec.R, rec.t_vec) if rec.R is not None else None
-            n_fit += 1
-        else:
-            pose = trk.predict(t) if trk.seed is not None else None
-        t_pose += time.perf_counter() - t0
         poses[pair] = pose
         ball = live.push_pair(pair, {"cam0": a0, "cam1": a1}, pose)
+        t_all += time.perf_counter() - t0
         if ball == "pending":
             continue
         k = pair - STEP
@@ -237,13 +282,22 @@ def run(take, rig, nominal, crt, out, net, start, stop, players=None, corners=Tr
         w.writerow(row)
         if (i + 1) % 300 == 0:
             r = live.report()
-            log(f"pair {pair}: ball seen {seen}, {r['ms_per_frame_total']} ms/frame ball + "
-                f"{1000 * t_pose / (i + 1):.1f} ms/frame pose, {r['pixels_vs_whole_frames']:.0%} of the pixels")
+            log(f"pair {pair}: ball seen {seen}, {1000 * t_all / (i + 1):.1f} ms/frame ball, "
+                f"{1000 * stat['pose'] / (i + 1):.1f} ms/frame pose (in parallel), "
+                f"{r['pixels_vs_whole_frames']:.0%} of the pixels")
     fh.close()
     rep = live.report()
     n = max(rep["frames"], 1)
     rep["ms_per_frame"]["warp (in net)"] = round(1000 * live.timing["warp"] / n, 2)
+    if parallel:
+        th.join()
+    n_fit, t_pose = stat["fits"], stat["pose"]
     rep["ms_per_frame"]["pose"] = round(1000 * t_pose / n, 2)
+    rep["ms_per_frame"]["background"] = round(1000 * live.timing["background"] / n, 2)
+    # The pipeline keeps up if each stage does: the slower one sets the pace (~8.8 ms real time).
+    rep["ms_per_frame_ball"] = round(1000 * t_all / n, 2)
+    rep["ms_per_frame_all"] = round((max(t_all, t_pose) if parallel else t_all + t_pose) * 1000 / n, 2)
+    rep["localizer_in_parallel"] = parallel
     rep["pose_fits_per_frame"] = round(n_fit / n, 3)
     rep["ball_seen"] = seen
     rep["wall_s"] = round(time.perf_counter() - t_wall, 1)

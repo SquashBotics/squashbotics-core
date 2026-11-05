@@ -12,9 +12,10 @@ BALL_IN_CROP = 0.8
 
 
 def make_input(prev, cur, nxt, background):
-    """(6, H, W) float32: frames k-2, k, k+2, background (grey, 0-1) and |k-(k-2)|, |k-(k+2)|."""
-    p, c, n, b = (cv2.cvtColor(f, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
-                  for f in (prev, cur, nxt, background))
+    """(6, H, W) float32: frames k-2, k, k+2, background (grey, 0-1) and |k-(k-2)|, |k-(k+2)|.
+    The images may be BGR or already grey."""
+    grey = lambda f: f if f.ndim == 2 else cv2.cvtColor(f, cv2.COLOR_BGR2GRAY)
+    p, c, n, b = (grey(f).astype(np.float32) / 255.0 for f in (prev, cur, nxt, background))
     return np.stack([p, c, n, b, np.abs(c - p), np.abs(c - n)]).astype(np.float32)
 
 

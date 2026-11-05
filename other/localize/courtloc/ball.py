@@ -112,8 +112,9 @@ class Warper:
     """Warps one camera's frames from another pose into the current pose, via the court's
     surfaces. The camera's pixel rays are fixed, so they're worked out once."""
 
-    def __init__(self, lens):
-        self.lens = lens
+    def __init__(self, lens, grid=GRID):
+        self.lens, self.grid = lens, grid
+        GRID = grid                                         # noqa: N806  (this warper's grid)
         w, h = lens.size
         self.gw, self.gh = (w + GRID - 1) // GRID + 1, (h + GRID - 1) // GRID + 1
         gu, gv = np.meshgrid(np.arange(self.gw) * GRID, np.arange(self.gh) * GRID)
@@ -151,25 +152,41 @@ class Warper:
         up = lambda m: cv2.remap(m, *self.fine, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
         return up(mx), up(my)
 
+    def _box_points(self, cur, box):
+        """For box in the view at pose cur: (its grid rays' court points, which are usable, the
+        box pixels' grid coordinates, grid shape). The same for every frame warped into that box
+        this frame (neighbours, background), so it's kept until cur or the box changes."""
+        key = (cur[0].tobytes(), cur[1].tobytes(), tuple(box))
+        cache = getattr(self, "_boxes", None)
+        if cache is None or cache[0] != key[:2]:
+            cache = self._boxes = (key[:2], {})
+        hit = cache[1].get(key[2])
+        if hit is not None:
+            return hit
+        x0, y0, x1, y1 = box
+        G = self.grid                                                         # noqa: N806
+        gx0, gy0 = x0 // G, y0 // G
+        gx1, gy1 = min((x1 - 1) // G + 2, self.gw), min((y1 - 1) // G + 2, self.gh)
+        rays = self.rays.reshape(self.gh, self.gw, 3)[gy0:gy1, gx0:gx1].reshape(-1, 3)
+        R, t = cur
+        P = surface_points(-R.T @ t, rays @ R)
+        ok = self.valid.reshape(self.gh, self.gw)[gy0:gy1, gx0:gx1].ravel() & np.isfinite(P[:, 0])
+        fx, fy = np.meshgrid(np.arange(x0, x1, dtype=np.float32) / G - gx0,
+                             np.arange(y0, y1, dtype=np.float32) / G - gy0)
+        hit = cache[1][key[2]] = (np.nan_to_num(P), ok, fx, fy, (gy1 - gy0, gx1 - gx0))
+        return hit
+
     def warp_box(self, img, cur, src, box, src_mask=None):
         """warp() for only the pixels of box = (x0, y0, x1, y1): (crop, valid crop or None).
         The work is the box's, not the frame's (for searching a few small windows live)."""
         x0, y0, x1, y1 = box
         if still(cur, src):
             return img[y0:y1, x0:x1], None if src_mask is None else src_mask[y0:y1, x0:x1]
-        gx0, gy0 = x0 // GRID, y0 // GRID
-        gx1, gy1 = min((x1 - 1) // GRID + 2, self.gw), min((y1 - 1) // GRID + 2, self.gh)
-        rays = self.rays.reshape(self.gh, self.gw, 3)[gy0:gy1, gx0:gx1].reshape(-1, 3)
-        R, t = cur
-        P = surface_points(-R.T @ t, rays @ R)
+        P, ok0, fx, fy, shape = self._box_points(cur, box)
         Rs, ts = src
-        uv, ok = self.lens.project_cam(np.nan_to_num(P) @ Rs.T + ts)
-        ok &= self.valid.reshape(self.gh, self.gw)[gy0:gy1, gx0:gx1].ravel() & np.isfinite(P[:, 0])
-        uv[~ok] = -1e4
-        h, w = gy1 - gy0, gx1 - gx0
-        fx, fy = np.meshgrid(np.arange(x0, x1, dtype=np.float32) / GRID - gx0,
-                             np.arange(y0, y1, dtype=np.float32) / GRID - gy0)
-        up = lambda m: cv2.remap(m.reshape(h, w).astype(np.float32), fx, fy, cv2.INTER_LINEAR,
+        uv, ok = self.lens.project_cam(P @ Rs.T + ts)
+        uv[~(ok & ok0)] = -1e4
+        up = lambda m: cv2.remap(m.reshape(shape).astype(np.float32), fx, fy, cv2.INTER_LINEAR,
                                  borderMode=cv2.BORDER_REPLICATE)
         mx, my = up(uv[:, 0]), up(uv[:, 1])
         out = cv2.remap(img, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)

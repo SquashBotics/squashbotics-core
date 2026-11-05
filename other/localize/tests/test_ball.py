@@ -118,3 +118,21 @@ def test_warping_a_box_is_the_same_as_cutting_the_warped_frame():
         assert crop.shape[:2] == (y1 - y0, x1 - x0)
         assert np.abs(crop.astype(int) - full[y0:y1, x0:x1].astype(int)).max() <= 1
         assert (valid == fvalid[y0:y1, x0:x1]).mean() > 0.999
+
+
+def test_a_coarser_grid_warps_a_box_almost_the_same():
+    """Live mode warps crops on an 8 px grid (the court is planes, so the warp is smooth); it
+    differs only within a grid cell of the lens circle's edge, which the valid mask drops."""
+    lens = lenses()[0]
+    a = from_center_ypr((4.0, 0.62, 7.0), 5.0, -1.0, 0.5)
+    b = from_center_ypr((4.05, 0.62, 6.97), 6.5, -1.0, 0.5)
+    ib = render(lens, *b)
+    mask = evidence.vignette_mask([ib]) > 0
+    ib = cv2.cvtColor(ib, cv2.COLOR_BGR2GRAY)
+    fine, coarse = Warper(lens), Warper(lens, grid=8)
+    for box in [(208, 120, 336, 248), (3, 0, 131, 128), (704, 344, 960, 600)]:
+        f, fv = fine.warp_box(ib, a, b, box, mask)
+        c, cv = coarse.warp_box(ib, a, b, box, mask)
+        inner = cv2.erode((fv & cv).astype(np.uint8), np.ones((17, 17), np.uint8)) > 0
+        d = np.abs(f.astype(int) - c.astype(int))[inner]
+        assert d.size == 0 or d.max() <= 2              # (the corner box is nearly all off the lens)

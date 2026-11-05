@@ -35,6 +35,34 @@ class BallUNet(nn.Module):
         return self.head(y)                          # (N, 1, H, W); H and W divisible by 8
 
 
+def fuse_for_inference(model):
+    """An eval-mode copy with each BatchNorm folded into the conv before it (the same output,
+    two fewer layers per block: fewer kernels per call, which is most of a small crop's cost on
+    a GPU)."""
+    import copy
+    m = copy.deepcopy(model).eval()
+    for name in ("e1", "e2", "e3", "e4", "d3", "d2", "d1"):
+        seq = getattr(m, name)
+        layers, i = [], 0
+        while i < len(seq):
+            l = seq[i]
+            if isinstance(l, nn.Conv2d) and i + 1 < len(seq) and isinstance(seq[i + 1], nn.BatchNorm2d):
+                bn = seq[i + 1]
+                scale = bn.weight / torch.sqrt(bn.running_var + bn.eps)
+                conv = nn.Conv2d(l.in_channels, l.out_channels, l.kernel_size, padding=l.padding, bias=True)
+                with torch.no_grad():
+                    conv.weight.copy_(l.weight * scale[:, None, None, None])
+                    base = l.bias if l.bias is not None else torch.zeros_like(bn.running_mean)
+                    conv.bias.copy_((base - bn.running_mean) * scale + bn.bias)
+                layers.append(conv)
+                i += 2
+            else:
+                layers.append(l)
+                i += 1
+        setattr(m, name, nn.Sequential(*layers))
+    return m
+
+
 def focal_loss(logits, target, pos, mask, alpha=2.0, beta=4.0):
     """CenterNet focal loss: `pos` marks the one centre pixel per ball; other pixels are
     negatives down-weighted by (1 - target)^beta near the ball. Normalised by #balls."""
