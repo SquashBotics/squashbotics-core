@@ -130,6 +130,41 @@ package), on the same warped frames.
 The ball finder works 40 frames (a third of a second) behind the localizer: it needs frames on
 both sides for its background. So the first 40 frames of a run have no ball.
 
+### Live (real time), and a detector trained on moving footage
+
+`live` is `play`'s ball at real-time cost: the network looks only at small crops (around the ball
+and a few scan tiles) and the background is a cached keyframe median warped per crop.
+
+```
+uv run python -m courtloc live <take> --rig config/2026-10-16/rig.json \
+    --court config/2026-10-16/court.json --start 56307 --stop 64351 --detector detector.pt --out out/
+uv run python -m courtloc fit-ball <take> --played out/     # physics fit with each pair's cameras
+```
+
+A detector trained only on parked cameras has never seen the warped inputs a moving robot gives
+it. Labels for moving footage come from the physics fit, with nobody clicking:
+
+```
+courtloc label-take <take> --from-s 396 --to-s 470 --out lt/ --detector detector.pt --no-videos
+courtloc fit-labels <take> --labels lt/ [--split val]        # ball labels + look-alikes
+courtloc build-training <take> --labels lt/ --out stored/ --fit-labels
+python -m balltrack train-multi <take> --also <other takes> --stored stored/ --init detector.pt
+```
+
+`fit-labels` keeps the fit's ball only where it is trustworthy: an accepted flight, away from
+impacts, and either seen by the tracker there or in a short gap. A strong peak far from a
+confirmed ball is saved as a no-ball example. `build-training` replays the stretch through the live
+code and saves the warped inputs around each label.
+
+On the Oct 16 take, held-out 490-560 s (the robot moving throughout), fine-tuning on 396-470 s
+plus the parked labels:
+
+| detector | tracked frames on an accepted flight | accepted flights | tracked frames explained by a flight |
+|---|---|---|---|
+| parked-only | 1847 | 68 | 55% |
+| + moving ball labels | 2173 | 73 | 51% |
+| + moving look-alikes (no-ball) | 2552 | 82 | 76% |
+
 `poses.csv` has one row per frame pair:
 
 - `x y z`: rig midpoint between the two cameras, in metres.
