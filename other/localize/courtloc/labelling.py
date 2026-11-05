@@ -31,6 +31,7 @@ from balltrack.label.store import LabelStore        # noqa: E402
 
 SEGMENT = "M"
 REGION = 384
+BALL_MASK_PX = 16
 CAMS = ("cam0", "cam1")
 
 
@@ -183,20 +184,18 @@ def build_training(take, rig, nominal, crt, label_dir, out, corners=True, seed=0
     return saved
 
 
-def _save_negative(live, c, k, r, rng, out, saved, W, H, tries=8):
-    """A no-ball REGION-px square around a look-alike, the ball (8 px margin) outside it."""
-    for _ in range(tries):
-        cx, cy = r["u"] + rng.integers(-REGION // 6, REGION // 6), r["v"] + rng.integers(-REGION // 6, REGION // 6)
-        x0 = int(np.clip(cx - REGION // 2, 0, W - REGION))
-        y0 = int(np.clip(cy - REGION // 2, 0, H - REGION))
-        if not (x0 - 8 <= r["ball_u"] < x0 + REGION + 8 and y0 - 8 <= r["ball_v"] < y0 + REGION + 8):
-            break
-    else:
-        return
+def _save_negative(live, c, k, r, rng, out, saved, W, H):
+    """A no-ball REGION-px square around a look-alike; if the ball is in it too, the ball's
+    surroundings (BALL_MASK_PX) are masked out (neither ball nor no-ball to the loss)."""
+    cx, cy = r["u"] + rng.integers(-REGION // 6, REGION // 6), r["v"] + rng.integers(-REGION // 6, REGION // 6)
+    x0 = int(np.clip(cx - REGION // 2, 0, W - REGION))
+    y0 = int(np.clip(cy - REGION // 2, 0, H - REGION))
     x, mask = live._input(c, (x0, y0, x0 + REGION, y0 + REGION), live.frames_now)
+    ys, xs = np.mgrid[0:REGION, 0:REGION]
+    mask = (mask > 0) & (np.hypot(xs - (r["ball_u"] - x0), ys - (r["ball_v"] - y0)) > BALL_MASK_PX)
     g = lambda i: np.clip(np.round(x[i] * 255), 0, 255).astype(np.uint8)
     f = out / f"{c}_{k:06d}_neg.npz"
-    np.savez_compressed(f, prev=g(0), cur=g(1), next=g(2), bg=g(3), mask=mask > 0, cam=c, pair=k,
+    np.savez_compressed(f, prev=g(0), cur=g(1), next=g(2), bg=g(3), mask=mask, cam=c, pair=k,
                         visible=False, u=-1.0, v=-1.0, split=r["split"])
     saved.append(f)
 
