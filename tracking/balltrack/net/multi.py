@@ -80,7 +80,7 @@ def score_at(rows, thr):
 
 def evaluate(det, sources):
     """Best threshold (for the worst source) and each source's held-out accuracy at it."""
-    rows = {s.name: top_peaks(det, s.hold) for s in sources}
+    rows = {s.name: top_peaks(det, s.hold) for s in sources if len(s.hold)}   # (some only train)
     best = max(THRESHOLDS, key=lambda t: (min(score_at(r, t)["score"] for r in rows.values()), -t))
     return best, {n: score_at(r, best) for n, r in rows.items()}
 
@@ -103,8 +103,9 @@ def train_multi(sources, out_path, init=None, epochs=8, batch=12, lr=1e-4, width
     n_ball = sum(r["visible"] for s in sources for _, _, r in s.train.items)
     if n_ball < MIN_BALL_IMAGES:
         raise ValueError(f"only {n_ball} labelled ball images to train on")
-    data = torch.utils.data.ConcatDataset([s.train for s in sources])
-    sampler = torch.utils.data.WeightedRandomSampler(_weights(sources), num_samples=len(data), replacement=True,
+    sources_t = [s for s in sources if len(s.train)]                          # (some only judge)
+    data = torch.utils.data.ConcatDataset([s.train for s in sources_t])
+    sampler = torch.utils.data.WeightedRandomSampler(_weights(sources_t), num_samples=len(data), replacement=True,
                                                      generator=torch.Generator().manual_seed(seed))
     loader = torch.utils.data.DataLoader(data, batch_size=batch, sampler=sampler, num_workers=0)
     dev = device or ("mps" if torch.backends.mps.is_available() else "cpu")
