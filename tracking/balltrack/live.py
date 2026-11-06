@@ -68,6 +68,13 @@ GATE_VALUE = 0.02
 WEAK_GATE = 0.5           # ...peaks under the network's own threshold only this fraction of the gate out
 
 
+def _to_input(raw):
+    """(B, 4, h, w) uint8 (k-2, k, k+2, background) -> (B, 6, h, w) float32 as make_input."""
+    x = raw.float() / 255.0
+    p, c, n = x[:, 0:1], x[:, 1:2], x[:, 2:3]
+    return torch.cat([x, (c - p).abs(), (c - n).abs()], 1)
+
+
 def _clamp(x0, y0, w, h, W, H):
     """(x0, y0, x1, y1) of a w x h box moved (not shrunk) to lie inside the W x H image."""
     w, h = min(w, W - W % 8), min(h, H - H % 8)
@@ -183,10 +190,13 @@ class LiveBall:
         return boxes
 
     # -- the network ----------------------------------------------------------------------
-    def _heat(self, stacks):
-        x = torch.from_numpy(np.stack(stacks)).to(self.dev)
-        x = x.half() if self.half else x
+    def _heat(self, raws):
+        """Heatmaps for (4, h, w) uint8 stacks: uploaded as bytes (a sixth of the float input),
+        the network input built on the device."""
+        x = torch.from_numpy(np.stack(raws)).to(self.dev)
         with torch.no_grad():
+            x = _to_input(x)
+            x = x.half() if self.half else x
             return torch.sigmoid(self.model(x))[:, 0].float().cpu().numpy()
 
     def _candidates(self, frames, boxes):
@@ -216,7 +226,7 @@ class LiveBall:
             for i in idx:
                 ii, c, b = jobs[i]
                 self._ctx_load(items[ii][0])                # (that frame's cameras, neighbours...)
-                stack, masks[i] = self._input(c, b, items[ii][1])
+                stack, masks[i] = self._input_raw(c, b, items[ii][1])
                 stacks.append(stack)
             for i, h in zip(idx, self._heat(stacks)):
                 heats[i] = h
@@ -267,12 +277,19 @@ class LiveBall:
             pairs = [q for q in pairs if q not in same] + [p]
         return sorted(pairs, key=lambda q: -q["value"])[:KEEP_PAIRS]
 
-    def _input(self, c, box, frames):
-        """(network input (6, h, w), valid mask (h, w)) for camera c's box. Fixed cameras: the
-        frames and the background as they are. (A moving rig overrides this.)"""
+    def _input_raw(self, c, box, frames):
+        """((4, h, w) uint8: frames k-2, k, k+2 and the background, grey; valid mask (h, w))
+        for camera c's box. Fixed cameras: the frames and the background as they are. (A moving
+        rig overrides this.) The network input is built from it on the device (_to_input)."""
         x0, y0, x1, y1 = box
-        return (make_input(*(f[c][y0:y1, x0:x1] for f in (*frames, self.bg))),
+        grey = lambda f: f if f.ndim == 2 else cv2.cvtColor(f, cv2.COLOR_BGR2GRAY)
+        return (np.stack([grey(f[c][y0:y1, x0:x1]) for f in (*frames, self.bg)]),
                 self.mask[c][y0:y1, x0:x1])
+
+    def _input(self, c, box, frames):
+        """(network input (6, h, w) float32, valid mask) for camera c's box (as make_input)."""
+        raw, mask = self._input_raw(c, box, frames)
+        return make_input(*raw), mask
 
     def _player_frames(self, k, images):
         """The frames the player detector sees for frame k. (A subclass that searches grey

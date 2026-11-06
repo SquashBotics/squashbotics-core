@@ -183,7 +183,9 @@ class LiveRobot(LiveBall):
         if pose is not None and k % KEY_EVERY == 0:
             self.keys.append((k, images, pose))
 
-    def _input(self, c, box, frames):
+    def _input_raw(self, c, box, frames):
+        """((4, h, w) uint8: frames k-2 and k+2 warped into frame k's view, frame k, the
+        background; valid mask) for camera c's box."""
         t0 = time.perf_counter()
         ci = int(c[-1])
         cur = self.rig.cam(ci, *self.pose)
@@ -197,7 +199,7 @@ class LiveRobot(LiveBall):
         mask = self.vmask[ci][y0:y1, x0:x1] & (vp if vp is not None else True) & (vn if vn is not None else True)
         bg = self._background(ci, c, box, cur, warp)
         self.timing["warp"] += time.perf_counter() - t0
-        return make_input(p, cur_img[c][y0:y1, x0:x1], n, bg), mask.astype(np.float32)
+        return np.stack([p, cur_img[c][y0:y1, x0:x1], n, bg]), mask.astype(np.float32)
 
     def _background(self, ci, c, box, cur, warp):
         """The box's background: the cached keyframe median warped into this view, or before
