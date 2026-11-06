@@ -98,13 +98,15 @@ def _weights(sources):
 
 
 def train_multi(sources, out_path, init=None, epochs=8, batch=12, lr=1e-4, width=24, seed=0,
-                device=None, eval_every=2, progress=print, teacher=None, distill=DISTILL):
+                device=None, eval_every=2, progress=print, teacher=None, distill=DISTILL, keep_epochs=False):
     """sources: Source objects; init: a detector.pt to start from. Saves the best model (by its
     worst source's held-out score, at its best threshold) to out_path.
 
     teacher: a detector.pt whose heatmaps the model also learns (distillation: a narrower
     `width` network, cheaper to run live, learns from every pixel of a trained one, not only
-    the labelled centres): `distill` x their squared difference, normalised as the focal loss."""
+    the labelled centres): `distill` x their squared difference, normalised as the focal loss.
+    keep_epochs: also save every judged epoch as <out>.ep<N>.pt (at its own best threshold), to
+    pick by another measure later (e.g. the live pipeline on a held-out stretch)."""
     n_ball = sum(r["visible"] for s in sources for _, _, r in s.train.items)
     if n_ball < MIN_BALL_IMAGES:
         raise ValueError(f"only {n_ball} labelled ball images to train on")
@@ -172,6 +174,8 @@ def train_multi(sources, out_path, init=None, epochs=8, batch=12, lr=1e-4, width
         if ep % eval_every == 0 or ep == epochs:
             j = judge(ep)
             history.append(j)
+            if keep_epochs:
+                save(out_path.with_suffix(f".ep{ep}.pt"), j["thr"])
             if best is None or j["worst"] > best["worst"]:
                 best = j
                 save(out_path, j["thr"])

@@ -32,6 +32,7 @@ def main(argv=None):
     s.add_argument("--stored", nargs="*", default=[], help="directories of stored inputs (courtloc build-training)")
     s.add_argument("--weights", nargs="*", type=float, help="per source, in order (take, --also..., --stored...)")
     s.add_argument("--width", type=int, default=24, help="network width, without --init (narrower: faster live)")
+    s.add_argument("--keep-epochs", action="store_true", help="also save each epoch's model as <out>.ep<N>.pt")
     s.add_argument("--teacher", help="detector.pt whose heatmaps to learn too (distillation into a narrower --width)")
     s = sub.add_parser("pick-frames", help="clips worth labelling: where the detector goes wrong "
                                            "(after detect, track, fit) -> labels/frames.json")
@@ -247,7 +248,7 @@ def main(argv=None):
             for d in a.stored:
                 srcs.append(Source.stored(Path(d), w(len(srcs))))
             r = train_multi(srcs, Path(a.out), init=a.init, epochs=a.epochs, lr=a.lr, width=a.width,
-                            teacher=a.teacher)
+                            teacher=a.teacher, keep_epochs=a.keep_epochs)
             b = r["best"]
             print(f"best: epoch {b['epoch']}, threshold {b['thr']}, worst source's held-out score "
                   f"{b['worst']:.3f} -> {a.out}")
