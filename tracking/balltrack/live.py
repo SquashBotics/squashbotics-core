@@ -68,6 +68,14 @@ GATE_VALUE = 0.02
 WEAK_GATE = 0.5           # ...peaks under the network's own threshold only this fraction of the gate out
 
 
+class _nolock:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
 def _to_input(raw):
     """(B, 4, h, w) uint8 (k-2, k, k+2, background) -> (B, 6, h, w) float32 as make_input."""
     x = raw.float() / 255.0
@@ -449,7 +457,8 @@ class LiveBall:
 
     def _scene(self, src, cams):
         t0 = time.perf_counter()
-        with self.gpu:
+        shared = str(getattr(self.players, "device", self.dev.type)) == self.dev.type
+        with self.gpu if shared else _nolock():       # (on another device it needn't wait for the ball)
             fp = {c: self.players.detect(src[c]) for c in CAMS}
         scene = build_scene(fp["cam0"], fp["cam1"], cams["cam0"], cams["cam1"])
         self.timing["players"] += time.perf_counter() - t0

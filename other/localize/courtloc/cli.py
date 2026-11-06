@@ -14,6 +14,7 @@ A take directory holds cam0.mkv, cam1.mkv, cam{0,1}_timestamps.csv and info.json
 import argparse
 import csv
 import json
+import os
 import sys
 from collections import Counter
 from pathlib import Path
@@ -304,7 +305,9 @@ def main(argv=None):
         players = None
         if not a.no_players:
             from balltrack.players import UltralyticsPlayers
-            players = UltralyticsPlayers()
+            # LIVE_PLAYERS_DEVICE=cpu: the player detector on the CPU (on its helper thread then it
+            # never waits for, or holds up, the ball network on the GPU)
+            players = UltralyticsPlayers(device=os.environ.get("LIVE_PLAYERS_DEVICE") or None)
         rep = run(take, rig, nominal, load_court(a.court) if a.court else None,
                   Path(a.out) if a.out else out / "live", NetDetector(a.detector), a.start, a.stop,
                   players, corners=not a.no_corners, log=lambda m: print(m, file=sys.stderr), batch=a.batch)
