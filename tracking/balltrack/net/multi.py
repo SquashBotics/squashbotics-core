@@ -22,10 +22,11 @@ import torch
 from ..label.store import LabelStore
 from .data import CROP, LabelledImages, StoredImages
 from .infer import NetDetector, peaks
-from .model import BallUNet, focal_loss
+from .model import BallUNet, focal_loss, fuse_for_inference
 from .train import MIN_BALL_IMAGES, held_out
 
 NOBALL_SHARE = 0.3
+DISTILL = 1.0             # weight of the teacher's heatmap, if there is one
 THRESHOLDS = (0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5)
 
 
@@ -97,9 +98,13 @@ def _weights(sources):
 
 
 def train_multi(sources, out_path, init=None, epochs=8, batch=12, lr=1e-4, width=24, seed=0,
-                device=None, eval_every=2, progress=print):
+                device=None, eval_every=2, progress=print, teacher=None, distill=DISTILL):
     """sources: Source objects; init: a detector.pt to start from. Saves the best model (by its
-    worst source's held-out score, at its best threshold) to out_path."""
+    worst source's held-out score, at its best threshold) to out_path.
+
+    teacher: a detector.pt whose heatmaps the model also learns (distillation: a narrower
+    `width` network, cheaper to run live, learns from every pixel of a trained one, not only
+    the labelled centres): `distill` x their squared difference, normalised as the focal loss."""
     n_ball = sum(r["visible"] for s in sources for _, _, r in s.train.items)
     if n_ball < MIN_BALL_IMAGES:
         raise ValueError(f"only {n_ball} labelled ball images to train on")
@@ -113,10 +118,13 @@ def train_multi(sources, out_path, init=None, epochs=8, batch=12, lr=1e-4, width
     model = BallUNet(width)
     if init is not None:
         d = torch.load(init, map_location="cpu", weights_only=True)
-        model = BallUNet(d["width"])
-        model.load_state_dict(d["state"])
+        model = _loaded(d)
         width = d["width"]
     model.to(dev)
+    teach = None
+    if teacher is not None:
+        d = torch.load(teacher, map_location="cpu", weights_only=True)
+        teach = fuse_for_inference(_loaded(d)).to(dev)
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=lr, total_steps=epochs * len(loader))
     tmp, ckpt = out_path.with_suffix(".tmp.pt"), out_path.with_suffix(".ckpt.pt")   # ckpt: resume
@@ -149,7 +157,12 @@ def train_multi(sources, out_path, init=None, epochs=8, batch=12, lr=1e-4, width
         losses = []
         for x, y, pos, m in loader:
             x, y, pos, m = x.to(dev), y.to(dev), pos.to(dev), m.to(dev)
-            loss = focal_loss(model(x), y, pos, m)
+            out = model(x)
+            loss = focal_loss(out, y, pos, m)
+            if teach is not None:
+                with torch.no_grad():
+                    t = torch.sigmoid(teach(x))
+                loss = loss + distill * ((torch.sigmoid(out) - t) ** 2).sum() / pos.sum().clamp(min=1.0)
             opt.zero_grad()
             loss.backward()
             opt.step()
@@ -170,6 +183,12 @@ def train_multi(sources, out_path, init=None, epochs=8, batch=12, lr=1e-4, width
         if f.is_file():
             f.unlink()
     return {"best": best, "history": history, "train_images": len(data), "ball_images": n_ball}
+
+
+def _loaded(d):
+    m = BallUNet(d["width"])
+    m.load_state_dict(d["state"])
+    return m
 
 
 def _line(j):
