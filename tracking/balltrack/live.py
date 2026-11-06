@@ -58,7 +58,7 @@ HISTORY_DECAY = 0.999     # per frame (half-life ~6 s)
 LEAD_MIN = 0.3            # a peak this strong in one camera with no partner in the other is a lead:
 LEAD_AGE = 2              # ...for this many frames, look there and along its epipolar band
 MAX_LEADS = 2
-PLAYERS_EVERY = 24        # YOLO every this many frames (~5 Hz)
+PLAYERS_EVERY = int(__import__("os").environ.get("LIVE_PLAYERS_EVERY", 24))   # YOLO every this many frames (~5 Hz)
 # Following the ball: inside the shown ball's tracker gate (both cameras), peaks down to GATE_THR
 # count (within WEAK_GATE of the gate: near a hit, the racket's rim is often inside the gate), the
 # player/racket factor doesn't apply (it's there to stop new tracks on shoes, not to
