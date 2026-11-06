@@ -8,22 +8,20 @@
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
                font: 14px/1.4 system-ui, -apple-system, Segoe UI, sans-serif; }
   body { display: flex; flex-direction: column; }
-  header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px; padding: 10px 16px;
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 10px 16px;
            background: var(--panel); border-bottom: 1px solid var(--line); }
   header h1 { font-size: 15px; margin: 0; font-weight: 600; }
-  #prog { flex: 1; min-width: 160px; height: 8px; background: var(--line); border-radius: 4px; overflow: hidden; }
+  #prog { flex: 1; min-width: 140px; height: 8px; background: var(--line); border-radius: 4px; overflow: hidden; }
   #prog div { height: 100%; width: 0; background: var(--ok); }
   input { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
   button { background: var(--accent); color: #111; border: 0; border-radius: 6px; padding: 7px 12px; font-weight: 600; cursor: pointer; }
   button.ghost { background: transparent; color: var(--text); border: 1px solid var(--line); }
-  #views { flex: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 10px 16px; min-height: 0; }
-  .view { position: relative; display: flex; flex-direction: column; min-height: 0; }
-  .view .lab { display: flex; justify-content: space-between; color: var(--dim); margin-bottom: 4px; }
-  .view.active .lab b { color: var(--accent); }
-  canvas.frame { width: 100%; height: auto; max-height: 100%; object-fit: contain; background: #000;
-                 border: 2px solid var(--line); border-radius: 6px; cursor: crosshair; }
-  .view.active canvas.frame { border-color: var(--accent); }
-  #loupe { position: fixed; width: 180px; height: 180px; border: 2px solid var(--accent); border-radius: 50%;
+  #stage { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 8px 16px; }
+  #which { display: flex; gap: 14px; align-items: baseline; margin-bottom: 6px; color: var(--dim); }
+  #which b { color: var(--accent); font-size: 16px; }
+  #wrap { position: relative; max-width: 100%; max-height: 100%; flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; }
+  canvas#view { max-width: 100%; max-height: 100%; background: #000; border: 2px solid var(--accent); border-radius: 6px; cursor: crosshair; }
+  #loupe { position: fixed; width: 170px; height: 170px; border: 2px solid var(--accent); border-radius: 50%;
            pointer-events: none; display: none; background: #000; }
   footer { display: flex; flex-wrap: wrap; gap: 6px 18px; padding: 8px 16px 12px; color: var(--dim);
            border-top: 1px solid var(--line); background: var(--panel); }
@@ -33,7 +31,6 @@
   #intro .box { max-width: 620px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 22px 24px; }
   #intro h2 { margin: 0 0 10px; font-size: 18px; }
   #intro li { margin: 6px 0; }
-  @media (max-width: 800px) { #views { grid-template-columns: 1fr; } }
 </style></head>
 <body>
 <header>
@@ -43,127 +40,157 @@
   <span id="count"></span>
   <label>Your name <input id="name" size="10" placeholder="name"></label>
   <button id="dl">Download results</button>
+  <button class="ghost" id="imp">Import progress</button>
+  <input type="file" id="impfile" accept=".json,application/json" hidden>
   <button class="ghost" id="helpbtn">Help</button>
 </header>
-<div id="views">
-  <div class="view" id="v_cam0"><div class="lab"><b>Camera 0</b><span id="s_cam0"></span></div><canvas class="frame" id="c_cam0"></canvas></div>
-  <div class="view" id="v_cam1"><div class="lab"><b>Camera 1</b><span id="s_cam1"></span></div><canvas class="frame" id="c_cam1"></canvas></div>
+<div id="stage">
+  <div id="which"><b id="cam"></b><span id="state"></span><span id="zoomtxt"></span></div>
+  <div id="wrap"><canvas id="view"></canvas></div>
 </div>
 <footer>
-  <span><b>Click</b> the centre of the ball</span>
+  <span><b>Click</b> the ball's centre</span>
   <span><kbd>Enter</kbd> blue guess is right</span>
-  <span><kbd>V</kbd> no ball in this camera</span>
-  <span><kbd>B</kbd> no ball in either</span>
-  <span><kbd>Tab</kbd> switch camera</span>
-  <span><kbd>→</kbd>/<kbd>←</kbd> next / back</span>
+  <span><kbd>V</kbd> no ball here</span>
+  <span><kbd>B</kbd> no ball in either camera</span>
+  <span><kbd>Z</kbd> zoom in/out</span>
+  <span><kbd>←</kbd>/<kbd>→</kbd> back / skip</span>
   <span><kbd>U</kbd> next unfinished</span>
   <span><kbd>C</kbd> clear</span>
 </footer>
-<canvas id="loupe" width="180" height="180"></canvas>
+<canvas id="loupe" width="170" height="170"></canvas>
 <div id="intro"><div class="box">
   <h2>Label the squash ball</h2>
   <ol>
-    <li>Each screen shows the same moment from two cameras. Find the ball in <b>both</b>.</li>
-    <li><b>Click the centre of the ball</b> in each camera. A magnifier follows your mouse.</li>
+    <li>You see one camera at a time: each moment from camera 0, then from camera 1, then the next moment.</li>
+    <li><b>Click the centre of the ball.</b> It moves on by itself. A magnifier follows your mouse; press <kbd>Z</kbd> to zoom the view 2x around the ball.</li>
     <li>A <span style="color:var(--sugg)">blue circle</span> is the computer's guess. If it is on the ball, press <kbd>Enter</kbd>.
-        If it is on something else (a shoe, a head, a mark), ignore it and click the real ball.</li>
-    <li>If the ball isn't visible in a camera (hidden, out of view, not in play), press <kbd>V</kbd> for that camera,
-        or <kbd>B</kbd> if it isn't in either.</li>
-    <li>When both cameras are done, it moves on by itself. Frames come in short runs of 6 consecutive moments.</li>
-    <li>Your work is saved in this browser as you go: you can close it and come back.
-        When finished (or at the end of a session), type your name and press <b>Download results</b>,
-        then send the downloaded file back.</li>
+        If it is on something else (a shoe, a head, a mark), click the real ball instead.</li>
+    <li>No ball visible (hidden, out of view, not in play)? Press <kbd>V</kbd>. <kbd>B</kbd> marks both cameras of this moment at once.</li>
+    <li>Moments come in short runs of 6, so the ball is usually near where it just was.</li>
+    <li>Your work is saved in this browser as you go. When finished (or at the end of a session), type your name,
+        press <b>Download results</b> and send the file back. To continue from a results file (also one from
+        the older two-window version), press <b>Import progress</b>.</li>
   </ol>
   <button id="start">Start</button>
 </div></div>
 <script>
 const PACKET = /*PACKET*/null;
 const CAMS = ["cam0", "cam1"], F = PACKET.frames, KEY = "balllabel:" + PACKET.meta.label_take + ":" + F.length;
-let labels = {}, idx = 0, active = "cam0", mouse = null;
-try { const s = JSON.parse(localStorage.getItem(KEY) || "null"); if (s) { labels = s.labels || {}; idx = s.idx || 0;
-      document.getElementById("name").value = s.name || ""; } } catch (e) {}
-const imgs = {}, cv = {}, cx = {};
-for (const c of CAMS) { cv[c] = document.getElementById("c_" + c); cx[c] = cv[c].getContext("2d"); }
+const STEPS = [];                                         // one step = one camera of one moment
+F.forEach((f, i) => CAMS.forEach(c => { if (f.img[c]) STEPS.push([i, c]); }));
+let labels = {}, s = 0, zoom = 1, mouse = null;
+try { const st = JSON.parse(localStorage.getItem(KEY) || "null"); if (st) { labels = st.labels || {}; s = st.step || 0;
+      document.getElementById("name").value = st.name || ""; } } catch (e) {}
+const imgs = {}, cv = document.getElementById("view"), g = cv.getContext("2d");
 function img(i, c) {
   const k = i + ":" + c;
-  if (!imgs[k] && F[i] && F[i].img[c]) { imgs[k] = new Image(); imgs[k].onload = () => { if (i === idx) draw(); };
-                                         imgs[k].src = "data:image/jpeg;base64," + F[i].img[c]; }
+  if (!imgs[k] && F[i] && F[i].img[c]) { imgs[k] = new Image(); imgs[k].onload = () => draw(); imgs[k].src = "data:image/jpeg;base64," + F[i].img[c]; }
   return imgs[k];
 }
 const lab = (i, c) => (labels[F[i].pair] || {})[c];
-const done = i => CAMS.every(c => lab(i, c) !== undefined || !F[i].img[c]);
-function save() { try { localStorage.setItem(KEY, JSON.stringify({ labels, idx, name: document.getElementById("name").value })); } catch (e) {} }
-function set(c, v) { const p = F[idx].pair; labels[p] = Object.assign({}, labels[p], { [c]: v }); save(); }
-function clear(c) { const p = F[idx].pair; if (labels[p]) delete labels[p][c]; save(); }
+const stepDone = j => lab(STEPS[j][0], STEPS[j][1]) !== undefined;
+const frameDone = i => CAMS.every(c => lab(i, c) !== undefined || !F[i].img[c]);
+function save() { try { localStorage.setItem(KEY, JSON.stringify({ labels, step: s, name: document.getElementById("name").value })); } catch (e) {} }
+function set(i, c, v) { const p = F[i].pair; labels[p] = Object.assign({}, labels[p], { [c]: v }); save(); }
+function clear(i, c) { const p = F[i].pair; if (labels[p]) delete labels[p][c]; save(); }
+function centre() {                                       // where to zoom: this view's label or guess, else the last click
+  const [i, c] = STEPS[s], l = lab(i, c);
+  if (Array.isArray(l)) return l;
+  if (F[i].sugg[c]) return F[i].sugg[c];
+  for (let j = s - 1; j >= 0 && j > s - 6; j--) { const q = lab(STEPS[j][0], STEPS[j][1]); if (STEPS[j][1] === c && Array.isArray(q)) return q; }
+  return null;
+}
+let view = { x0: 0, y0: 0, k: 1 };                        // canvas px = (image px - x0) * k
 function draw() {
-  const f = F[idx];
-  for (const c of CAMS) {
-    const im = img(idx, c), g = cx[c];
-    if (im && im.complete && im.naturalWidth) {
-      if (cv[c].width !== im.naturalWidth) { cv[c].width = im.naturalWidth; cv[c].height = im.naturalHeight; }
-      g.drawImage(im, 0, 0);
-    } else { g.fillStyle = "#000"; g.fillRect(0, 0, cv[c].width, cv[c].height); }
-    const s = f.sugg[c], l = lab(idx, c);
-    if (s && l === undefined) { g.strokeStyle = "#5aa9ff"; g.lineWidth = 2; g.beginPath(); g.arc(s[0], s[1], 10, 0, 7); g.stroke(); }
-    if (Array.isArray(l)) { g.strokeStyle = "#ffcc33"; g.lineWidth = 2; g.beginPath();
-      g.moveTo(l[0] - 12, l[1]); g.lineTo(l[0] - 4, l[1]); g.moveTo(l[0] + 4, l[1]); g.lineTo(l[0] + 12, l[1]);
-      g.moveTo(l[0], l[1] - 12); g.lineTo(l[0], l[1] - 4); g.moveTo(l[0], l[1] + 4); g.lineTo(l[0], l[1] + 12); g.stroke(); }
-    document.getElementById("s_" + c).innerHTML = l === "none" ? '<span style="color:var(--no)">no ball</span>'
-      : Array.isArray(l) ? '<span style="color:var(--ok)">ball marked</span>' : (c === active ? "click the ball" : "");
-    document.getElementById("v_" + c).classList.toggle("active", c === active);
-  }
-  const n = F.filter((_, i) => done(i)).length;
-  document.getElementById("where").textContent = `Frame ${idx + 1} of ${F.length}  ·  run ${f.clip + 1}`;
+  const [i, c] = STEPS[s], im = img(i, c);
+  if (!(im && im.complete && im.naturalWidth)) return;
+  const W = im.naturalWidth, H = im.naturalHeight;
+  if (cv.width !== W) { cv.width = W; cv.height = H; }
+  let x0 = 0, y0 = 0;
+  if (zoom > 1) { const ctr = centre() || [W / 2, H / 2];
+    x0 = Math.min(Math.max(ctr[0] - W / 4, 0), W / 2); y0 = Math.min(Math.max(ctr[1] - H / 4, 0), H / 2); }
+  view = { x0, y0, k: zoom };
+  g.imageSmoothingEnabled = zoom === 1;
+  g.drawImage(im, x0, y0, W / zoom, H / zoom, 0, 0, W, H);
+  const P = ([u, v]) => [(u - x0) * zoom, (v - y0) * zoom], sg = F[i].sugg[c], l = lab(i, c);
+  if (sg && l === undefined) { const [a, b] = P(sg); g.strokeStyle = "#5aa9ff"; g.lineWidth = 2; g.beginPath(); g.arc(a, b, 10 * zoom, 0, 7); g.stroke(); }
+  if (Array.isArray(l)) { const [a, b] = P(l); g.strokeStyle = "#ffcc33"; g.lineWidth = 2; g.beginPath();
+    g.moveTo(a - 14, b); g.lineTo(a - 5, b); g.moveTo(a + 5, b); g.lineTo(a + 14, b);
+    g.moveTo(a, b - 14); g.lineTo(a, b - 5); g.moveTo(a, b + 5); g.lineTo(a, b + 14); g.stroke(); }
+  document.getElementById("cam").textContent = c === "cam0" ? "Camera 0" : "Camera 1";
+  document.getElementById("state").innerHTML = l === "none" ? '<span style="color:var(--no)">no ball</span>'
+    : Array.isArray(l) ? '<span style="color:var(--ok)">ball marked</span>' : "click the ball";
+  document.getElementById("zoomtxt").textContent = zoom > 1 ? "zoomed 2x (Z)" : "";
+  const n = F.filter((_, j) => frameDone(j)).length;
+  document.getElementById("where").textContent = `Moment ${i + 1} of ${F.length}  ·  run ${F[i].clip + 1}`;
   document.getElementById("count").textContent = `${n} done`;
   document.querySelector("#prog div").style.width = (100 * n / F.length) + "%";
-  for (const j of [idx + 1, idx + 2]) if (F[j]) CAMS.forEach(c => img(j, c));
+  for (const j of [s + 1, s + 2, s + 3]) if (STEPS[j]) img(STEPS[j][0], STEPS[j][1]);
   loupe();
 }
-function go(i) { idx = Math.max(0, Math.min(F.length - 1, i)); active = CAMS.find(c => lab(idx, c) === undefined) || "cam0"; save(); draw(); }
-function after() { if (done(idx)) go(idx + 1); else { active = CAMS.find(c => lab(idx, c) === undefined); draw(); } }
-function uv(c, e) { const r = cv[c].getBoundingClientRect(); return [(e.clientX - r.left) * cv[c].width / r.width, (e.clientY - r.top) * cv[c].height / r.height]; }
-for (const c of CAMS) {
-  cv[c].addEventListener("mousedown", e => { if (e.button) return; const [u, v] = uv(c, e); active = c;
-    set(c, [Math.round(u * 10) / 10, Math.round(v * 10) / 10]); after(); });
-  cv[c].addEventListener("mousemove", e => { mouse = { c, e, uv: uv(c, e) }; loupe(); });
-  cv[c].addEventListener("mouseleave", () => { mouse = null; loupe(); });
-}
+function go(j) { s = Math.max(0, Math.min(STEPS.length - 1, j)); save(); draw(); }
+function uv(e) { const r = cv.getBoundingClientRect(), sx = cv.width / r.width, sy = cv.height / r.height;
+  return [view.x0 + (e.clientX - r.left) * sx / view.k, view.y0 + (e.clientY - r.top) * sy / view.k]; }
+cv.addEventListener("mousedown", e => { if (e.button) return; const [u, v] = uv(e), [i, c] = STEPS[s];
+  set(i, c, [Math.round(u * 10) / 10, Math.round(v * 10) / 10]); go(s + 1); });
+cv.addEventListener("mousemove", e => { mouse = { e, uv: uv(e) }; loupe(); });
+cv.addEventListener("mouseleave", () => { mouse = null; loupe(); });
 function loupe() {
   const L = document.getElementById("loupe");
   if (!mouse) { L.style.display = "none"; return; }
-  const im = img(idx, mouse.c), g = L.getContext("2d"), Z = 5, s = 180 / Z;
-  L.style.display = "block"; L.style.left = (mouse.e.clientX + 24) + "px"; L.style.top = (mouse.e.clientY - 200) + "px";
-  g.imageSmoothingEnabled = false; g.fillStyle = "#000"; g.fillRect(0, 0, 180, 180);
-  if (im && im.complete) g.drawImage(im, mouse.uv[0] - s / 2, mouse.uv[1] - s / 2, s, s, 0, 0, 180, 180);
-  g.strokeStyle = "#ff3cf0"; g.lineWidth = 1.5; g.beginPath();
-  g.moveTo(90, 70); g.lineTo(90, 84); g.moveTo(90, 96); g.lineTo(90, 110); g.moveTo(70, 90); g.lineTo(84, 90); g.moveTo(96, 90); g.lineTo(110, 90); g.stroke();
+  const [i, c] = STEPS[s], im = img(i, c), q = L.getContext("2d"), Z = 5, w = 170 / Z;
+  L.style.display = "block"; L.style.left = (mouse.e.clientX + 24) + "px"; L.style.top = (mouse.e.clientY - 190) + "px";
+  q.imageSmoothingEnabled = false; q.fillStyle = "#000"; q.fillRect(0, 0, 170, 170);
+  if (im && im.complete) q.drawImage(im, mouse.uv[0] - w / 2, mouse.uv[1] - w / 2, w, w, 0, 0, 170, 170);
+  q.strokeStyle = "#ff3cf0"; q.lineWidth = 1.5; q.beginPath();
+  q.moveTo(85, 65); q.lineTo(85, 79); q.moveTo(85, 91); q.lineTo(85, 105); q.moveTo(65, 85); q.lineTo(79, 85); q.moveTo(91, 85); q.lineTo(105, 85); q.stroke();
 }
 window.addEventListener("keydown", e => {
   if (e.target.tagName === "INPUT") return;
-  const k = e.key.toLowerCase(), f = F[idx];
-  if (k === "enter") { for (const c of CAMS) if (lab(idx, c) === undefined && f.sugg[c]) set(c, f.sugg[c]); after(); }
-  else if (k === "v") { set(active, "none"); after(); }
-  else if (k === "b") { CAMS.forEach(c => set(c, "none")); go(idx + 1); }
-  else if (k === "c") { clear(active); draw(); }
-  else if (k === "tab") { e.preventDefault(); active = active === "cam0" ? "cam1" : "cam0"; draw(); }
-  else if (k === "arrowright" || k === "d") go(idx + 1);
-  else if (k === "arrowleft" || k === "a") go(idx - 1);
-  else if (k === "u") { const j = F.findIndex((_, i) => i > idx && !done(i)); go(j >= 0 ? j : F.findIndex((_, i) => !done(i))); }
+  const k = e.key.toLowerCase(), [i, c] = STEPS[s];
+  if (k === "enter") { if (F[i].sugg[c] && lab(i, c) === undefined) set(i, c, F[i].sugg[c]); go(s + 1); }
+  else if (k === "v") { set(i, c, "none"); go(s + 1); }
+  else if (k === "b") { CAMS.forEach(cc => { if (F[i].img[cc]) set(i, cc, "none"); });
+                        let j = s + 1; while (STEPS[j] && STEPS[j][0] === i) j++; go(j); }
+  else if (k === "c") { clear(i, c); draw(); }
+  else if (k === "z") { zoom = zoom === 1 ? 2 : 1; draw(); }
+  else if (k === "arrowright" || k === "d") go(s + 1);
+  else if (k === "arrowleft" || k === "a") go(s - 1);
+  else if (k === "u") { let j = STEPS.findIndex((_, jj) => jj > s && !stepDone(jj)); if (j < 0) j = STEPS.findIndex((_, jj) => !stepDone(jj)); if (j >= 0) go(j); }
+  else return;
+  e.preventDefault();
 });
 document.getElementById("dl").onclick = () => {
   const name = (document.getElementById("name").value || "labeller").trim().replace(/[^\w-]+/g, "_");
-  const out = { labeller: name, meta: PACKET.meta, labels, done: F.filter((_, i) => done(i)).length, total: F.length,
+  const out = { labeller: name, meta: PACKET.meta, labels, done: F.filter((_, i) => frameDone(i)).length, total: F.length,
                 saved: new Date().toISOString() };
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([JSON.stringify(out)], { type: "application/json" }));
   a.download = `results_${name}.json`; a.click();
   save();
 };
+document.getElementById("imp").onclick = () => document.getElementById("impfile").click();
+document.getElementById("impfile").onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  try {
+    const d = JSON.parse(await f.text());
+    if (!d.labels || !d.meta || d.meta.label_take !== PACKET.meta.label_take) { alert("That results file is for a different set of frames."); return; }
+    const pairs = new Set(F.map(x => String(x.pair)));
+    let n = 0;
+    for (const [p, v] of Object.entries(d.labels)) if (pairs.has(p)) { labels[p] = Object.assign({}, labels[p], v); n++; }
+    if (d.labeller && !document.getElementById("name").value) document.getElementById("name").value = d.labeller;
+    save();
+    const j = STEPS.findIndex((_, jj) => !stepDone(jj)); go(j >= 0 ? j : 0);
+    alert(`Imported ${n} moments. Continuing from the first unfinished one.`);
+  } catch (err) { alert("Couldn't read that file: " + err); }
+  e.target.value = "";
+};
 document.getElementById("name").oninput = save;
 const intro = document.getElementById("intro");
 document.getElementById("start").onclick = () => intro.style.display = "none";
 document.getElementById("helpbtn").onclick = () => intro.style.display = "flex";
 if (Object.keys(labels).length) intro.style.display = "none";
-go(idx);
+go(s);
 </script>
 </body></html>
