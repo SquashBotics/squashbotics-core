@@ -18,12 +18,29 @@ def _log_parabola(a, b, c):
     return 0.0 if den >= -1e-9 else float(np.clip(0.5 * (la - lc) / den, -0.5, 0.5))
 
 
+SPARSE_MAX = 4096     # above this many pixels over the threshold, max-filter the whole map
+
+
+def _local_maxima(heat, thr, nms):
+    """(ys, xs) of the pixels >= thr that are the maximum of their nms x nms window (as a
+    max_pool2d over the map, clipped at its border). A heatmap is near zero almost everywhere,
+    so only the few pixels over the threshold are checked; a dense map is filtered whole."""
+    ys, xs = np.nonzero(heat >= thr)
+    if len(ys) > SPARSE_MAX:
+        h = torch.from_numpy(heat)[None, None]
+        is_max = (F.max_pool2d(h, nms, stride=1, padding=nms // 2) == h) & (h >= thr)
+        return np.nonzero(is_max[0, 0].numpy())
+    r, (H, W) = nms // 2, heat.shape
+    keep = [heat[y, x] >= heat[max(y - r, 0):y + r + 1, max(x - r, 0):x + r + 1].max() for y, x in zip(ys, xs)]
+    keep = np.array(keep, bool).reshape(-1)
+    return ys[keep], xs[keep]
+
+
 def peaks(heat, k=5, thr=THRESH, nms=NMS):
     """Top-k local maxima (u, v, score) of a probability map, best first, each refined to
     sub-pixel precision with a log-parabola fit along each axis."""
-    h = torch.from_numpy(np.ascontiguousarray(heat, np.float32))[None, None]
-    is_max = (F.max_pool2d(h, nms, stride=1, padding=nms // 2) == h) & (h >= thr)
-    ys, xs = np.nonzero(is_max[0, 0].numpy())
+    heat = np.ascontiguousarray(heat, np.float32)
+    ys, xs = _local_maxima(heat, thr, nms)
     order = np.argsort(-heat[ys, xs])[:k]
     out = []
     H, W = heat.shape
