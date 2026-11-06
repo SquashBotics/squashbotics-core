@@ -165,6 +165,67 @@ plus the parked labels:
 | + moving ball labels | 2173 | 73 | 51% |
 | + moving look-alikes (no-ball) | 2552 | 82 | 76% |
 
+That last measure moves a lot between near-identical runs (one borderline flight accepted or not
+changes it by up to 0.2), so detectors are compared frame by frame too. A width-16 network
+distilled from the width-24 one (`train-multi --width 16 --teacher detector.pt --keep-epochs`)
+tracks as well (2624 vs 2552 tracked in flight; its positions within 7 mm of the width-24's) at
+half the CPU time.
+
+#### Speed (real time is ~8.8 ms per frame pair at 114 fps)
+
+On a MacBook (network on the GPU), the 490-560 s stretch, `ms_per_frame_ball`:
+
+| change | ms per frame |
+|---|---|
+| first live version | 29.6 |
+| grey crops, coarser crop warps, BatchNorm folded, localizer on its own thread | 28.0 |
+| peak finding only over pixels above the threshold (was a max filter over every heatmap) | 14.2 |
+
+Then (not yet measured on the Mac): an exact min/max-network keyframe median (~6x faster), the
+network input built on the GPU from uploaded bytes, and the player detector and keyframe
+background on a helper thread (`LIVE_ASYNC=0` for the old inline way). `--batch N` searches N
+frames per network call; it cuts calls ~3x but the network itself is now ~2 ms a frame, so it
+isn't worth the ~9% fewer balls at batch 4.
+
+#### Hand labels without the repo
+
+```
+courtloc label-packet <take> --labels lt/ --out labeller.html --n 400   # one self-contained .html
+courtloc import-packet <take> --labels lt/ results_*.json                # its results into lt's labels
+```
+
+The labeller opens the .html in a browser, clicks the ball in both cameras (or marks it not
+visible) and downloads results_<name>.json. The frames are the ones pick-frames would choose:
+where the detector misses, fires on look-alikes, or is unsure.
+
+#### Predicting the ball's path
+
+```
+uv run python -m courtloc predict-ball <take> --played out/     # after live + fit-ball
+uv run python -m courtloc compose <take> --played out/ --start-s 490 --end-s 560 ...   # draws them
+```
+
+The ball tracker's prediction engine (once the ball comes off the front wall: a joint pixel fit of
+the incoming flight and the rebound, then gravity, drag and bounces) run causally on the live
+output with each frame's camera poses, scored against `fit-ball`. Two changes for the moving
+robot: restitution as a law of the incoming speed (off the front wall it falls from ~0.5 at
+10 m/s to ~0.3 at 30; one median value made rebounds ~0.9 m/s too slow), and mid-flight the path
+restarted from a gravity arc through the newest frames (each frame's pose has its own error, so
+the fit reaching back to the wall drifts). Bounce values: `config/2026-10-16/physics_params.json`.
+
+200-300 s, with bounce values from the other stretches only; the error at the player's racket
+contact (31 contacts after a front-wall hit), by how long before it the prediction was made:
+
+| made before contact | 500 ms | 300 ms | 200 ms | 100 ms |
+|---|---|---|---|---|
+| position error (median) | 18 cm | 7 cm | 7 cm | 5 cm |
+| height error (median) | 4 cm | 2 cm | 2 cm | 1 cm |
+
+`compose` draws the predicted path (dashed magenta), the landing spot with its 1-sigma ring and
+where the intercept planner (`balltrack/predict/intercept.py`; the robot's speed, acceleration
+and reach there are placeholders) would send the robot. The first 30-50 ms after the wall are the
+weak spot (half a second ahead, 50-70 cm): the rebound moves along the cameras' line of sight.
+
 `poses.csv` has one row per frame pair:
 
 - `x y z`: rig midpoint between the two cameras, in metres.
