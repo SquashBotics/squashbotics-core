@@ -54,6 +54,8 @@ PRIOR_T = (0.3, 1.0)    # ...and along it: 30% + 1 m/s
 BOUNCE_SEEN_S = 3 / 114  # a predicted bounce joins the fit once the ball is this far past it
 MAX_BOUNCES = 3          # bounces after the front wall that join the fit; then the prediction is held
 GROUP = {"front": "front", "left": "side", "right": "side", "back": "back", "floor": "floor"}
+LOCAL_S = 0.15          # s of the newest tracked frames for the local restart (mid-flight)...
+LOCAL_MIN = 8           # ...at least this many, all after the last impact
 WALL_EARLY_S = 2 / 114  # the arc may say the wall is still this far ahead...
 WALL_LATE_S = 8 / 114   # ...or already this long ago (depth, so timing, is noisy at the wall)
 
@@ -128,10 +130,13 @@ class Prediction:
 
 
 class Predictor:
-    def __init__(self, cams, params, seed=0):
+    def __init__(self, cams, params, seed=0, local=True):
         """cams: {cam: Camera} (a parked rig) or camera.MovingCameras (a robot: each frame's
-        pixels are fitted with that pair's own camera poses)."""
-        self.cams, self.params = cams, params
+        pixels are fitted with that pair's own camera poses). local: mid-flight, restart the
+        path from a gravity arc through just the newest frames (the joint fit reaches back to
+        the wall hit; on a moving robot a fresh local state predicts the next 0.1-0.5 s about
+        twice as well), propagated with the same bounce physics."""
+        self.cams, self.params, self.local = cams, params, local
         self.buf = []
         self.rng = np.random.default_rng(seed)
         self.last_wall = -np.inf
@@ -258,7 +263,34 @@ class Predictor:
         self.pre_fit = (model.T0, res.x[:3], res.x[3:6])
         self.impacts = [(s, float(st[j + 1][0][0]), st[j + 1][2][0].tolist()) for j, (s, _, _) in enumerate(self.impacts)]
         self.pred = self._prediction(frame, model, st, n_after)
+        if self.local:
+            self.pred = self._restart(frame, self.pred)
         return self.pred
+
+    def _restart(self, frame, p):
+        """p restarted at frame from a gravity arc through the newest frames since the last
+        impact (seen or passed), if there are LOCAL_MIN of them in the last LOCAL_S."""
+        last = max([p.wall["t"]] + [e["t"] for e in p.events if e["t"] <= frame.t])
+        fs = [f for f in self.buf if f.t > last + 0.01 and f.t >= frame.t - LOCAL_S]
+        if len(fs) < LOCAL_MIN:
+            return p
+        t = np.array([f.t for f in fs])
+        X = np.array([f.X for f in fs])
+        g = self.params["g"]
+        p0, v0, _ = robust_arc(t, X, _cams_at(self.cams, frame.k), g)
+        tau, a = frame.t - t[0], np.array([0.0, 0.0, -g])
+        pn, vn = p0 + v0 * tau + 0.5 * a * tau ** 2, v0 + a * tau
+        end = p.path["t"][np.isfinite(p.path["X"][:, 0])][-1]
+        out = propagate(pn[None], vn[None], frame.t, self.params, horizon=max(end - frame.t, 0.05))
+        before = p.path["t"] < frame.t
+        path = {"t": np.concatenate([p.path["t"][before], out["t"]]),
+                "X": np.concatenate([p.path["X"][before], out["X"][0]])}
+        events = [e for e in p.events if e["t"] < frame.t] + out["events"][0]
+        floor = next((e for e in events if e["surface"] == "floor"), None)
+        landing = p.landing if floor is None or p.landing is None else {**p.landing, "X": floor["X"], "t": floor["t"]}
+        if floor is not None and p.landing is None:
+            landing = {"X": floor["X"], "t": floor["t"], "sd_m": None, "sd_t": None}
+        return Prediction(p.k, p.t_made, p.n_post, p.wall, path, events, landing, p.held, {**p.extra, "local": True})
 
     def _prediction(self, frame, model, st, n_after):
         g, kd = self.params["g"], self.params["k"]
