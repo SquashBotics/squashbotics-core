@@ -126,10 +126,12 @@ class LiveBall:
     """Feed frame pairs in order with push(); each call returns the ball for the frame
     `latency` pairs earlier ({cam0, cam1, X, p, value, track}, None, or "pending" at first)."""
 
-    def __init__(self, cams, backgrounds, net, players=None, half=None, batch=1):
+    def __init__(self, cams, backgrounds, net, players=None, half=None, batch=1, helpers=False):
         """cams: {cam: Camera}; backgrounds: {cam: BGR median image}; net: NetDetector;
         players: an UltralyticsPlayers-like detector (or None: no player check); batch: frames
-        searched per network call (latency grows by batch - 1 frames)."""
+        searched per network call (latency grows by batch - 1 frames); helpers: run the player
+        detector on a thread of its own (its ~40 ms every PLAYERS_EVERY frames then doesn't stall
+        the ball; the players' scene arrives a few frames later, and they move slowly)."""
         self.cams, self.net, self.players = cams, net, players
         self.bg = backgrounds
         self.mask = {c: valid_mask(backgrounds[c]).astype(np.float32) for c in CAMS}
@@ -149,6 +151,10 @@ class LiveBall:
         self.ready, self.outbox, self.cands_by_k, self.ahead = [], deque(), {}, 0
         self.extras, self.frames_now, self.last_cands = None, None, None
         self.scene, self.since_players, self.leads, self.ball_gate = None, PLAYERS_EVERY, [], None
+        self.pool, self.player_job = None, None
+        if helpers:
+            from concurrent.futures import ThreadPoolExecutor
+            self.pool = ThreadPoolExecutor(1)
         self.timing = {"net": 0.0, "players": 0.0, "pair": 0.0, "track": 0.0, "frames": 0,
                        "inputs": 0, "pixels": 0, "calls": 0}
 
@@ -358,13 +364,15 @@ class LiveBall:
                 items.append((self._ctx_save(), fr, []))
                 continue
             keep.append(True)
-            if self.players is not None and self.since_players >= PLAYERS_EVERY:
-                t0 = time.perf_counter()
-                src = self._player_frames(kj, fr[1])
-                fp = {c: self.players.detect(src[c]) for c in CAMS}
-                self.scene = build_scene(fp["cam0"], fp["cam1"], self.cams["cam0"], self.cams["cam1"])
+            if self.player_job is not None and self.player_job.done():
+                self.scene, self.player_job = self.player_job.result(), None
+            if self.players is not None and self.since_players >= PLAYERS_EVERY and self.player_job is None:
+                src, cams = self._player_frames(kj, fr[1]), dict(self.cams)
+                if self.pool is not None:
+                    self.player_job = self.pool.submit(self._scene, src, cams)
+                else:
+                    self.scene = self._scene(src, cams)
                 self.since_players = 0
-                tm["players"] += time.perf_counter() - t0
             self.since_players += 1
             self.history *= HISTORY_DECAY
             t = next((t for t in self.tracker.tracks if t.id == self.tracker.out_id and kj - t.k <= MAX_AGE + self.ahead), None)
@@ -436,6 +444,13 @@ class LiveBall:
         while len(self.cands_by_k) > 4 * self.batch + 8:
             self.cands_by_k.pop(next(iter(self.cands_by_k)))
         return outs
+
+    def _scene(self, src, cams):
+        t0 = time.perf_counter()
+        fp = {c: self.players.detect(src[c]) for c in CAMS}
+        scene = build_scene(fp["cam0"], fp["cam1"], cams["cam0"], cams["cam1"])
+        self.timing["players"] += time.perf_counter() - t0
+        return scene
 
     def _suggest(self, cands):
         probs = {c: np.array([x[2] for x in cands[c]], np.float32) for c in CAMS}

@@ -112,16 +112,22 @@ class LiveRobot(LiveBall):
     stereo_err = float(__import__("os").environ.get("LIVE_STEREO_ERR", 3.0))   # (moving: poses predicted between fits)
     CTX = LiveBall.CTX + ("pose", "picked", "near", "bg_cache", "bg_key")
 
-    def __init__(self, lenses, rig, masks, net, players=None, half=None, batch=1):
+    def __init__(self, lenses, rig, masks, net, players=None, half=None, batch=1, helpers=None):
+        """helpers: the player detector and the keyframe background on a thread of their own
+        (default: env LIVE_ASYNC, else on), so neither stalls the ball now and then."""
         self.lenses, self.rig = lenses, rig
+        if helpers is None:
+            helpers = __import__("os").environ.get("LIVE_ASYNC", "1") != "0"
         self.box_warpers = [Warper(l, grid=BOX_GRID) for l in lenses]    # the crops searched, and the keyframes
+        self.bg_warpers = [Warper(l, grid=BOX_GRID) for l in lenses]     # (the background's own: its thread)
+        self.bg_job = None
         self.vmask = [m > 0 for m in masks]
         self.keys = deque(maxlen=KEY_KEEP)            # (pair, images, camera-0 pose)
         self.past = deque(maxlen=max(NEAR) + 1)       # (pair, images, camera-0 pose)
         self.colour = deque(maxlen=2 * STEP + 2)       # (pair, BGR images): for the player detector
         h, w = masks[0].shape[:2]
         dummy = {f"cam{c}": np.zeros((h, w, 3), np.uint8) for c in (0, 1)}
-        super().__init__({}, dummy, net, players, half, batch)
+        super().__init__({}, dummy, net, players, half, batch, helpers)
         self.mask = {f"cam{c}": self.vmask[c].astype(np.float32) for c in (0, 1)}
         self.timing["warp"] = 0.0                      # crops' neighbours and background (inside "net")
         self.timing["background"] = 0.0                # the keyframe median, once per KEY_EVERY pairs
@@ -142,22 +148,35 @@ class LiveRobot(LiveBall):
         near = {e[0]: e for e in self.past}
         self.near = [near[k - n] for n in NEAR if k - n in near and near[k - n][2] is not None]   # (some pairs had no pose)
         key = tuple(p[0] for p in self.picked)
+        if self.bg_job is not None and self.bg_job[1].done():
+            k_done, fut = self.bg_job
+            self.bg_job = None
+            if k_done == self.bg_key:
+                self.bg_cache = fut.result()
         if key and key != self.bg_key:
             # The keyframes changed (every KEY_EVERY pairs): their median once, whole frame, in
-            # this view; each crop then warps just that one image.
-            t0 = time.perf_counter()
-            full = (0, 0, self.W, self.H)
-            self.bg_cache = {}
-            for ci in (0, 1):
-                cur = self.rig.cam(ci, *pose)
-                warp = lambda img, ps, ci=ci, cur=cur: self.box_warpers[ci].warp_box(
-                    img[f"cam{ci}"], cur, self.rig.cam(ci, *ps), full, self.vmask[ci])
-                self.bg_cache[ci] = (self._median(warp), cur)
+            # this view; each crop then warps just that one image. On the helper thread, the
+            # previous one serves meanwhile (each crop warps it from the pose it was made at).
             self.bg_key = key
-            self.timing["background"] += time.perf_counter() - t0
+            if self.pool is not None:
+                self.bg_job = (key, self.pool.submit(self._build_background, pose, list(self.picked), list(self.near)))
+            else:
+                self.bg_cache = self._build_background(pose, self.picked, self.near)
         elif not key:
             self.bg_cache, self.bg_key = None, None
         return True
+
+    def _build_background(self, pose, picked, near):
+        t0 = time.perf_counter()
+        full = (0, 0, self.W, self.H)
+        out = {}
+        for ci in (0, 1):
+            cur = self.rig.cam(ci, *pose)
+            warp = lambda img, ps, ci=ci, cur=cur: self.bg_warpers[ci].warp_box(
+                img[f"cam{ci}"], cur, self.rig.cam(ci, *ps), full, self.vmask[ci])
+            out[ci] = (self._median(warp, picked, near), cur)
+        self.timing["background"] += time.perf_counter() - t0
+        return out
 
     def _player_frames(self, k, images):
         return next((im for kk, im in self.colour if kk == k), images)
@@ -212,10 +231,12 @@ class LiveRobot(LiveBall):
             return np.zeros((y1 - y0, x1 - x0), np.uint8)
         return self._median(warp)
 
-    def _median(self, warp):
+    def _median(self, warp, picked=None, near=None):
         """Median of the picked keyframes warped by `warp` (where fewer than MIN_KEYS reach, the
         near past's), or of the near past's when there are no keyframes."""
-        src = self.picked or self.near
+        picked = self.picked if picked is None else picked
+        near = self.near if near is None else near
+        src = picked or near
         stack, valid = [], []
         for _, imgs, pose in src:
             w, v = warp(imgs, pose)
@@ -223,9 +244,9 @@ class LiveRobot(LiveBall):
             valid.append(np.ones(w.shape[:2], bool) if v is None else v)
         ok = np.stack(valid)
         bg = _valid_median(np.stack(stack), ok)
-        holes = ok.sum(0) < (MIN_KEYS if self.picked else 1)
-        if self.picked and holes.any() and self.near:
-            nx = np.stack([warp(imgs, pose)[0] for _, imgs, pose in self.near]).astype(np.float32)
+        holes = ok.sum(0) < (MIN_KEYS if picked else 1)
+        if picked and holes.any() and near:
+            nx = np.stack([warp(imgs, pose)[0] for _, imgs, pose in near]).astype(np.float32)
             bg[holes] = np.median(nx, axis=0)[holes]
         return bg
 
@@ -330,7 +351,10 @@ def run(take, rig, nominal, crt, out, net, start, stop, players=None, corners=Tr
                 f"{1000 * stat['pose'] / (i + 1):.1f} ms/frame pose (in parallel), "
                 f"{r['pixels_vs_whole_frames']:.0%} of the pixels")
     fh.close()
+    if live.pool is not None:
+        live.pool.shutdown(wait=True)
     rep = live.report()
+    rep["helpers_on_own_thread"] = live.pool is not None   # (then players and background aren't in the ball's time)
     n = max(rep["frames"], 1)
     rep["ms_per_frame"]["warp (in net)"] = round(1000 * live.timing["warp"] / n, 2)
     if parallel:
