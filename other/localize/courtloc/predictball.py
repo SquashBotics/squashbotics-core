@@ -23,6 +23,7 @@ from balltrack.predict.engine import Prediction             # noqa: E402
 from balltrack.predict.evaluate import run, score, table    # noqa: E402
 from balltrack.predict.params import DEFAULTS, bounce_params  # noqa: E402
 
+BEFORE_CONTACT = (1.0, 0.75, 0.5, 0.3, 0.2, 0.1)   # s before the player's racket contact
 HORIZONS = (0.1, 0.25, 0.5, 1.0)       # s ahead of the moment a prediction is made
 SINCE_WALL = (0.03, 0.05, 0.1, 0.2)    # s after the wall hit: report the prediction made by then
 MAX_DT = 0.006                         # a fitted frame this close to the target time is the truth
@@ -106,6 +107,63 @@ def horizon_table(preds, fitted, times):
     return rows
 
 
+def contact_table(preds, fitted, cams):
+    """The player's racket contact is a real interception, at a known time and place: for each
+    shot (a front-wall hit followed in the fitted rally by a racket hit), the last prediction made
+    at least L s before the contact, its error there (cm; and of height alone), and where a
+    robot standing where ours was then would be sent (intercept.plan; its slack, s to spare)."""
+    from balltrack.predict.intercept import Robot, plan
+    by_before = {i["flight_before"]: i for i in fitted["impacts"]}
+    contacts = {}
+    for f in (i for i in fitted["impacts"] if i["surface"] == "front"):
+        cur = by_before.get(f["flight_after"])
+        while cur is not None and cur["surface"] != "racket":
+            cur = by_before.get(cur["flight_after"])
+        if cur is not None:
+            contacts[round(f["t"], 2)] = cur
+    shots = {}
+    for p in sorted(preds.values(), key=lambda p: p.k):
+        key = next((w for w in contacts if abs(w - p.wall["t"]) < 0.03), None)
+        if key is not None:
+            shots.setdefault(key, []).append(p)
+    rows, robot = [], Robot()
+    for L in BEFORE_CONTACT:
+        err, dz, slack, n = [], [], [], 0
+        for key, ps in shots.items():
+            c = contacts[key]
+            made = [p for p in ps if p.t_made <= c["t"] - L]
+            if not made:
+                continue
+            p, n = made[-1], n + 1
+            Y = p.at(c["t"])
+            if not np.isfinite(Y).all():
+                continue
+            err.append(100 * float(np.linalg.norm(Y - np.array(c["X"]))))
+            dz.append(100 * abs(float(Y[2] - c["X"][2])))
+            at = cams.at(p.k)["cam0"]
+            if np.isfinite(at.tvec).all():
+                pl = plan(p, p.t_made, at.center()[:2], robot)
+                if pl is not None:
+                    slack.append(pl["slack"])
+        q = lambda v, f: round(float(f(v)), 1) if v else None
+        rows.append({"before_ms": round(1000 * L), "shots": n, "with_path": len(err),
+                     "median_cm": q(err, np.median), "p90_cm": q(err, lambda v: np.percentile(v, 90)),
+                     "height_median_cm": q(dz, np.median),
+                     "reachable_share": round(float(np.mean(np.array(slack) >= 0)), 2) if slack else None})
+    return rows, len(contacts)
+
+
+def contact_lines(rows, n_contacts):
+    out = [f"position at the player's racket contact ({n_contacts} contacts after a front-wall hit)",
+           "predicted before | shots | with a path then | error med / p90 | height err med | placeholder robot can reach"]
+    for r in rows:
+        f = lambda v, u: "-" if v is None else f"{v:.0f} {u}"
+        reach = "-" if r["reachable_share"] is None else f"{100 * r['reachable_share']:.0f}%"
+        out.append(f"{r['before_ms']:>13} ms | {r['shots']:>5} | {r['with_path']:>15} | "
+                   f"{f(r['median_cm'], 'cm')} / {f(r['p90_cm'], 'cm')} | {f(r['height_median_cm'], 'cm'):>14} | {reach}")
+    return "\n".join(out)
+
+
 def horizon_lines(rows):
     head = "after wall | shots | " + " | ".join(f"{int(1000 * h)} ms ahead (med / p90, n)" for h in HORIZONS)
     out = [head]
@@ -118,7 +176,7 @@ def horizon_lines(rows):
     return "\n".join(out)
 
 
-def predict_ball(take, played, params_from_paths, log=print):
+def predict_ball(take, played, params_from_paths, log=print, rescore=False):
     """Writes played/predictions.json and played/prediction_score.json; returns the score."""
     fitted = json.loads((played / "fitted.json").read_text())
     tracked, times, cams = load_run(take, played)
@@ -126,14 +184,20 @@ def predict_ball(take, played, params_from_paths, log=print):
     log(f"params: g {params['g']:.2f}, floor e {params['floor']['e']:.2f} grip {params['floor']['grip']:.2f}, "
         f"front e {params['front']['e']:.2f}, side e {params['side']['e']:.2f} "
         f"(from {params['n_impacts']} impacts in other runs)")
-    preds = run(tracked, times, cams, params, progress=log)
-    (played / "predictions.json").write_text(json.dumps({str(k): p.to_json() for k, p in preds.items()}))
+    pp = played / "predictions.json"
+    if rescore and pp.is_file():
+        preds = load_predictions(played)
+    else:
+        preds = run(tracked, times, cams, params, progress=log)
+        pp.write_text(json.dumps({str(k): p.to_json() for k, p in preds.items()}))
+    contact, n_contacts = contact_table(preds, fitted, cams)
     rows = horizon_table(preds, fitted, times)
     landing = score(preds, fitted, times)
     log(f"{len(preds)} frames with a prediction, {len({round(p.wall['t'], 2) for p in preds.values()})} shots")
     log(horizon_lines(rows))
     log(table(landing))
-    res = {"params": params, "horizons": rows, "landing": landing}
+    log(contact_lines(contact, n_contacts))
+    res = {"params": params, "horizons": rows, "landing": landing, "contact": contact}
     (played / "prediction_score.json").write_text(json.dumps(res, indent=1))
     return res
 
