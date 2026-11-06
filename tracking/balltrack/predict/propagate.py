@@ -10,6 +10,7 @@ import numpy as np
 
 from ..court import LENGTH, WIDTH
 from ..physics.flight import BALL_R, _accel
+from .params import restitution
 
 STEP = 0.001
 # surface -> (axis, plane of the ball centre, sign of "beyond it", params group)
@@ -54,7 +55,7 @@ def propagate(p, v, t0, params, horizon=2.0, dt=0.005):
                 f = (plane - p[r, axis]) / (pn[r, axis] - p[r, axis])
                 xh, vh = p[r] + f * (pn[r] - p[r]), v[r] + f * (vn[r] - v[r])
                 xh[axis] = plane
-                e, grip = params[group]["e"], params[group]["grip"]
+                e, grip = float(restitution(params[group], np.linalg.norm(vh))), params[group]["grip"]
                 vo = vh * grip
                 vo[axis] = -e * vh[axis]
                 pn[r], vn[r] = xh + vo * (1 - f) * STEP, vo

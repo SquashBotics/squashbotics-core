@@ -245,6 +245,7 @@ def main(argv=None):
     s.add_argument("--params-from", nargs="*", default=[], metavar="FITTED_JSON",
                    help="other runs' fitted.json for the bounce values (default: textbook values)")
     s.add_argument("--rescore", action="store_true", help="score the saved predictions.json again (no rerun)")
+    s.add_argument("--local", action="store_true", help="restart mid-flight predictions from a local refit")
     s = sub.add_parser("balltrack-take", help="a stretch where the robot is parked -> a balltrack take")
     s.add_argument("take")
     s.add_argument("--from-s", type=float, required=True)
@@ -346,7 +347,7 @@ def main(argv=None):
         return 0
     if a.cmd == "predict-ball":
         from .predictball import predict_ball
-        predict_ball(take, Path(a.played), a.params_from, log=lambda m: print(m, file=sys.stderr), rescore=a.rescore)
+        predict_ball(take, Path(a.played), a.params_from, log=lambda m: print(m, file=sys.stderr), rescore=a.rescore, local=a.local)
         print(f"wrote {Path(a.played) / 'predictions.json'} and {Path(a.played) / 'prediction_score.json'}")
         return 0
     if a.cmd == "balltrack-take":

@@ -32,6 +32,7 @@ from ..physics.lsq import solve
 from ..physics.fit import _cams_at
 from ..physics.refine import Obs, _Chain
 from ..physics.segment import OUTLIER, _parabola, whiteners
+from .params import restitution
 from .propagate import propagate
 
 CAMS = ("cam0", "cam1")
@@ -199,7 +200,8 @@ class Predictor:
         self.pre_fit = (t[0], p0, v0)
         vw = v0 + a * (tau - t[0])
         f = self.params["front"]
-        self.impacts = [("front", tau, [f["grip"] * vw[0], -f["e"] * vw[1], f["grip"] * vw[2]])]
+        e = float(restitution(f, np.linalg.norm(vw)))
+        self.impacts = [("front", tau, [f["grip"] * vw[0], -e * vw[1], f["grip"] * vw[2]])]
         self.last_wall = tau
         return True
 
@@ -287,7 +289,7 @@ class Predictor:
             v_in = simulate_each(p, v, (tau - t)[:, None], g, kd)[1][:, 0]
             b, axis = self.params[GROUP[surface]], PLANES[surface][0]
             expect = v_in * b["grip"]
-            expect[:, axis] = -b["e"] * v_in[:, axis]
+            expect[:, axis] = -restitution(b, np.linalg.norm(v_in, axis=1)) * v_in[:, axis]
             sd = PRIOR_T[0] * np.abs(v_in) + PRIOR_T[1]
             sd[:, axis] = PRIOR_N[0] * np.abs(v_in[:, axis]) + PRIOR_N[1]
             out.append((v_out - expect) / sd)

@@ -29,6 +29,45 @@ SINCE_WALL = (0.03, 0.05, 0.1, 0.2)    # s after the wall hit: report the predic
 MAX_DT = 0.006                         # a fitted frame this close to the target time is the truth
 
 
+LOCAL_S = 0.15        # s of the newest tracked points for the local refit
+LOCAL_MIN = 8         # ...at least this many, all after the last impact
+
+
+def refresh(preds, tracked, times, cams, params):
+    """{k: Prediction}: each prediction restarted, where the flight since its last impact has
+    LOCAL_MIN points in the last LOCAL_S, from a gravity arc fitted to just those points (the
+    engine's fit reaches back to the wall hit; mid-flight a fresh local state predicts better),
+    then propagated with the same bounce physics."""
+    from balltrack.physics.fit import _cams_at
+    from balltrack.predict.engine import Prediction, robust_arc
+    from balltrack.predict.propagate import propagate
+    st = tracked["stereo"]
+    out = {}
+    for k, p in preds.items():
+        last = max([p.wall["t"]] + [e["t"] for e in p.events if e.get("seen") or e["t"] <= p.t_made])
+        ks = [q for q in range(k - 60, k + 1) if st.get(str(q)) and
+              times["mid"][q] > last + 0.01 and times["mid"][q] >= p.t_made - LOCAL_S]
+        if len(ks) < LOCAL_MIN:
+            out[k] = p
+            continue
+        t = times["mid"][ks]
+        X = np.array([st[str(q)]["X"] for q in ks], float)
+        p0, v0, keep = robust_arc(t, X, _cams_at(cams, k), params["g"])
+        tau = p.t_made - t[0]
+        a = np.array([0.0, 0.0, -params["g"]])
+        pn, vn = p0 + v0 * tau + 0.5 * a * tau ** 2, v0 + a * tau
+        end = p.path["t"][np.isfinite(p.path["X"][:, 0])][-1]
+        pr = propagate(pn[None], vn[None], p.t_made, params, horizon=max(end - p.t_made, 0.05))
+        before = p.path["t"] < p.t_made
+        path = {"t": np.concatenate([p.path["t"][before], pr["t"]]),
+                "X": np.concatenate([p.path["X"][before], pr["X"][0]])}
+        events = [e for e in p.events if e["t"] < p.t_made] + pr["events"][0]
+        floor = next((e for e in events if e["surface"] == "floor"), None)
+        landing = None if floor is None else {**(p.landing or {}), "X": floor["X"], "t": floor["t"]}
+        out[k] = Prediction(p.k, p.t_made, p.n_post, p.wall, path, events, landing, p.held, {"local": True})
+    return out
+
+
 def load_run(take, played):
     d = json.loads((played / "balltrack.json").read_text())
     z = np.load(played / "balltrack_cams.npz")
@@ -52,29 +91,29 @@ def params_from(fitted_paths, g):
     return p
 
 
-def _truth_at(fitted, times, t, until):
-    """The fitted position at time t, if t is before `until` (a racket hit ends the shot)."""
-    if t >= until:
-        return None
+def _truth_at(fitted, times, t, flights):
+    """The fitted position at time t, if the ball is then on one of `flights` (the shot's)."""
     k = int(np.searchsorted(times["mid"], t))
     for kk in (k - 1, k):
         if 0 <= kk < len(times["mid"]) and abs(times["mid"][kk] - t) < MAX_DT and str(kk) in fitted["frames"]:
-            return np.array(fitted["frames"][str(kk)]["X"])
+            fr = fitted["frames"][str(kk)]
+            return np.array(fr["X"]) if fr["flight"] in flights else None
     return None
 
 
-def _shot_end(fitted, wall_t):
-    """The fitted rally's next racket hit after a front-wall hit near wall_t (inf if none)."""
+def _shot(fitted, wall_t):
+    """The flights of the fitted shot off a front-wall hit near wall_t: from the hit, linked
+    impact to impact, up to a racket hit or the end of the fitted chain (where the fit lost the
+    ball, or a hit it didn't label: the shot predicted is over either way). None: no such hit."""
     fronts = [i for i in fitted["impacts"] if i["surface"] == "front" and abs(i["t"] - wall_t) < 0.03]
     if not fronts:
         return None
     by_before = {i["flight_before"]: i for i in fitted["impacts"]}
-    cur = by_before.get(fronts[0]["flight_after"])
-    while cur is not None:
-        if cur["surface"] == "racket":
-            return cur["t"]
+    fl, cur = {fronts[0]["flight_after"]}, by_before.get(fronts[0]["flight_after"])
+    while cur is not None and cur["surface"] not in ("racket", "front"):
+        fl.add(cur["flight_after"])
         cur = by_before.get(cur["flight_after"])
-    return np.inf
+    return fl
 
 
 def horizon_table(preds, fitted, times):
@@ -88,15 +127,15 @@ def horizon_table(preds, fitted, times):
         errs = {h: [] for h in HORIZONS}
         n = 0
         for ps in shots.values():
-            end = _shot_end(fitted, ps[0].wall["t"])
-            if end is None:
+            shot = _shot(fitted, ps[0].wall["t"])
+            if shot is None:
                 continue                                  # no fitted wall hit there: not a real shot
             made = [p for p in ps if p.t_made - p.wall["t"] <= s]
             if not made:
                 continue
             p, n = made[-1], n + 1
             for h in HORIZONS:
-                X = _truth_at(fitted, times, p.t_made + h, end)
+                X = _truth_at(fitted, times, p.t_made + h, shot)
                 Y = p.at(p.t_made + h)
                 if X is not None and np.isfinite(Y).all():
                     errs[h].append(100 * float(np.linalg.norm(Y - X)))
@@ -176,7 +215,7 @@ def horizon_lines(rows):
     return "\n".join(out)
 
 
-def predict_ball(take, played, params_from_paths, log=print, rescore=False):
+def predict_ball(take, played, params_from_paths, log=print, rescore=False, local=False):
     """Writes played/predictions.json and played/prediction_score.json; returns the score."""
     fitted = json.loads((played / "fitted.json").read_text())
     tracked, times, cams = load_run(take, played)
@@ -190,6 +229,9 @@ def predict_ball(take, played, params_from_paths, log=print, rescore=False):
     else:
         preds = run(tracked, times, cams, params, progress=log)
         pp.write_text(json.dumps({str(k): p.to_json() for k, p in preds.items()}))
+    if local:
+        preds = refresh(preds, tracked, times, cams, params)
+        log(f"local refit: {sum(p.extra.get('local', False) for p in preds.values())}/{len(preds)} predictions restarted")
     contact, n_contacts = contact_table(preds, fitted, cams)
     rows = horizon_table(preds, fitted, times)
     landing = score(preds, fitted, times)
@@ -198,7 +240,7 @@ def predict_ball(take, played, params_from_paths, log=print, rescore=False):
     log(table(landing))
     log(contact_lines(contact, n_contacts))
     res = {"params": params, "horizons": rows, "landing": landing, "contact": contact}
-    (played / "prediction_score.json").write_text(json.dumps(res, indent=1))
+    (played / ("prediction_score_local.json" if local else "prediction_score.json")).write_text(json.dumps(res, indent=1))
     return res
 
 

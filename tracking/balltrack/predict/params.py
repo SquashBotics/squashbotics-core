@@ -26,14 +26,38 @@ MIN_FLIGHTS_G = 3
 CAMS = ("cam0", "cam1")
 
 
+LAW_MIN = 8          # impacts needed to fit restitution against speed
+LAW_CORR = 0.5       # ...and |correlation| of log restitution with log speed to use it
+
+
 def bounce_params(impacts):
+    """Per surface group: median restitution and grip; and where restitution clearly falls with
+    the incoming speed (squash balls lose more in harder hits: off the front wall, 0.5 at 10 m/s,
+    0.3 at 30), the law e = e_a * speed^-e_b, which restitution() then uses."""
     out = {}
     for group in ("floor", "side", "back", "front"):
-        v = [(i["restitution"], i["grip"]) for i in impacts
+        v = [(i["restitution"], i["grip"], i.get("speed_in")) for i in impacts
              if GROUPS.get(i["surface"]) == group and i["restitution"] is not None and i["grip"] is not None]
-        out[group] = ({"e": float(np.median([a for a, _ in v])), "grip": float(np.median([b for _, b in v])),
-                       "n": len(v)} if len(v) >= MIN_IMPACTS else dict(DEFAULTS[group]))
+        if len(v) < MIN_IMPACTS:
+            out[group] = dict(DEFAULTS[group])
+            continue
+        out[group] = {"e": float(np.median([a for a, _, _ in v])), "grip": float(np.median([b for _, b, _ in v])),
+                      "n": len(v)}
+        sv = np.array([(s, a) for a, _, s in v if s is not None and s > 2.0 and 0.05 < a < 1.2], float).reshape(-1, 2)
+        if len(sv) >= LAW_MIN:
+            ls, le = np.log(sv[:, 0]), np.log(sv[:, 1])
+            if abs(np.corrcoef(ls, le)[0, 1]) >= LAW_CORR:
+                slope, icpt = np.polyfit(ls, le, 1)
+                out[group].update(e_a=float(np.exp(icpt)), e_b=float(-slope))
     return out
+
+
+def restitution(b, speed):
+    """A surface group's restitution for a ball arriving at `speed` m/s (array ok): its law if
+    it has one, else its median."""
+    if "e_a" not in b:
+        return b["e"] if np.ndim(speed) == 0 else np.full(np.shape(speed), b["e"])
+    return np.clip(b["e_a"] * np.maximum(speed, 1.0) ** -b["e_b"], 0.05, 0.95)
 
 
 def load_params(path):
