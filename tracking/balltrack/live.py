@@ -139,7 +139,7 @@ class LiveBall:
         self.tracker = OnlineTracker(NET)
         self.buf = deque(maxlen=2 * STEP + 1)       # (k, {cam: BGR}) for k-2STEP .. k
         self.batch, self.latency = batch, STEP + batch - 1
-        self.ready, self.outbox, self.cands_by_k = [], deque(), {}
+        self.ready, self.outbox, self.cands_by_k, self.ahead = [], deque(), {}, 0
         self.extras, self.frames_now, self.last_cands = None, None, None
         self.scene, self.since_players, self.leads, self.ball_gate = None, PLAYERS_EVERY, [], None
         self.timing = {"net": 0.0, "players": 0.0, "pair": 0.0, "track": 0.0, "frames": 0,
@@ -150,7 +150,7 @@ class LiveBall:
         """Tracks worth a window this frame: the shown ball's while it's fresh; with no ball,
         the newest tracks still being confirmed, so a ball found again is confirmed at the
         camera's rate."""
-        fresh = [t for t in self.tracker.tracks if k - t.k <= MAX_AGE]
+        fresh = [t for t in self.tracker.tracks if k - t.k <= MAX_AGE + self.ahead]
         out = next((t for t in fresh if t.id == self.tracker.out_id), None)
         if out is not None:
             return [out], True
@@ -159,7 +159,7 @@ class LiveBall:
     def _boxes(self, k):
         """[(cam, box)] to run the network on for frame k (before cutting into crops)."""
         follow, has_ball = self._followed(k)
-        leads = [l for l in self.leads if k - l[0] <= LEAD_AGE] if not has_ball else []
+        leads = [l for l in self.leads if k - l[0] <= LEAD_AGE + self.ahead] if not has_ball else []
         boxes = []
         for t in follow:
             pred, gate = t.predict(k), t.gate(k)
@@ -331,8 +331,9 @@ class LiveBall:
     def _batch(self, frames):
         tm = self.timing
         items, keep = [], []
-        # 1. Where to look, per frame (the tracker as of the batch's start, predicted ahead).
-        for kj, fr, ex in frames:
+        # 1. Where to look, per frame (the tracker as of the batch's start, predicted ahead: so
+        # a track's age, for its windows, counts from the batch's start).
+        for self.ahead, (kj, fr, ex) in enumerate(frames):
             self.extras, self.frames_now = ex, fr
             tm["frames"] += 1
             if not self._begin(kj, fr[1], ex[1]):
@@ -349,9 +350,10 @@ class LiveBall:
                 tm["players"] += time.perf_counter() - t0
             self.since_players += 1
             self.history *= HISTORY_DECAY
-            t = next((t for t in self.tracker.tracks if t.id == self.tracker.out_id and kj - t.k <= MAX_AGE), None)
+            t = next((t for t in self.tracker.tracks if t.id == self.tracker.out_id and kj - t.k <= MAX_AGE + self.ahead), None)
             self.ball_gate = None if t is None else (t.predict(kj), t.gate(kj))
             items.append((self._ctx_save(), fr, self._boxes(kj)))
+        self.ahead = 0
         # 2. The network, once for the batch.
         t0 = time.perf_counter()
         net = self._network(items)
