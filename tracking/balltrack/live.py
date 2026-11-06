@@ -152,6 +152,9 @@ class LiveBall:
         self.extras, self.frames_now, self.last_cands = None, None, None
         self.scene, self.since_players, self.leads, self.ball_gate = None, PLAYERS_EVERY, [], None
         self.pool, self.player_job = None, None
+        import threading
+        self.gpu = threading.Lock()     # one model on the device at a time (Apple's GPU, MPS, crashes
+                                        # if two threads encode work at once; on CUDA it's no loss)
         if helpers:
             from concurrent.futures import ThreadPoolExecutor
             self.pool = ThreadPoolExecutor(1)
@@ -199,9 +202,8 @@ class LiveBall:
     def _heat(self, raws):
         """Heatmaps for (4, h, w) uint8 stacks: uploaded as bytes (a sixth of the float input),
         the network input built on the device."""
-        x = torch.from_numpy(np.stack(raws)).to(self.dev)
-        with torch.no_grad():
-            x = _to_input(x)
+        with self.gpu, torch.no_grad():
+            x = _to_input(torch.from_numpy(np.stack(raws)).to(self.dev))
             x = x.half() if self.half else x
             return torch.sigmoid(self.model(x))[:, 0].float().cpu().numpy()
 
@@ -447,7 +449,8 @@ class LiveBall:
 
     def _scene(self, src, cams):
         t0 = time.perf_counter()
-        fp = {c: self.players.detect(src[c]) for c in CAMS}
+        with self.gpu:
+            fp = {c: self.players.detect(src[c]) for c in CAMS}
         scene = build_scene(fp["cam0"], fp["cam1"], cams["cam0"], cams["cam1"])
         self.timing["players"] += time.perf_counter() - t0
         return scene
