@@ -116,12 +116,13 @@ def tiles(W, H, side=SIDES[-1]):
 class LiveBall:
     stereo_err = 3.0      # px: worst reprojection error of a stereo pair (as the ball tracker's detect)
 
-    """Feed frame pairs in order with push(); each call returns the ball for the frame STEP
-    pairs earlier ({cam0, cam1, X, p, value, track}, None, or "pending" for the first STEP)."""
+    """Feed frame pairs in order with push(); each call returns the ball for the frame
+    `latency` pairs earlier ({cam0, cam1, X, p, value, track}, None, or "pending" at first)."""
 
-    def __init__(self, cams, backgrounds, net, players=None, half=None):
+    def __init__(self, cams, backgrounds, net, players=None, half=None, batch=1):
         """cams: {cam: Camera}; backgrounds: {cam: BGR median image}; net: NetDetector;
-        players: an UltralyticsPlayers-like detector (or None: no player check)."""
+        players: an UltralyticsPlayers-like detector (or None: no player check); batch: frames
+        searched per network call (latency grows by batch - 1 frames)."""
         self.cams, self.net, self.players = cams, net, players
         self.bg = backgrounds
         self.mask = {c: valid_mask(backgrounds[c]).astype(np.float32) for c in CAMS}
@@ -137,6 +138,9 @@ class LiveBall:
         self.model = model.half() if self.half else model
         self.tracker = OnlineTracker(NET)
         self.buf = deque(maxlen=2 * STEP + 1)       # (k, {cam: BGR}) for k-2STEP .. k
+        self.batch, self.latency = batch, STEP + batch - 1
+        self.ready, self.outbox, self.cands_by_k = [], deque(), {}
+        self.extras, self.frames_now, self.last_cands = None, None, None
         self.scene, self.since_players, self.leads, self.ball_gate = None, PLAYERS_EVERY, [], None
         self.timing = {"net": 0.0, "players": 0.0, "pair": 0.0, "track": 0.0, "frames": 0,
                        "inputs": 0, "pixels": 0, "calls": 0}
@@ -187,27 +191,49 @@ class LiveBall:
 
     def _candidates(self, frames, boxes):
         """{cam: [(u, v, score), ...]} in full-image pixels, best first."""
+        net = self._network([(self._ctx_save(), frames, boxes)])
+        return self._decode(net, 0)
+
+    def _network(self, items):
+        """items: [(context, frames, boxes)], one per frame. Every frame's crops in one network
+        call per crop side (a GPU's cost per call is mostly fixed: fewer, bigger calls). Returns
+        (jobs [(item, cam, crop)], heatmaps, masks) for _decode."""
         jobs = []
-        for c, b in boxes:
-            for cr in crops(b, self.W, self.H):
-                if not any(c == c2 and cr == cr2 for c2, cr2 in jobs):
-                    jobs.append((c, cr))
+        for ii, (_, _, boxes) in enumerate(items):
+            mine = []
+            for c, b in boxes:
+                for cr in crops(b, self.W, self.H):
+                    if (c, cr) not in mine:
+                        mine.append((c, cr))
+            jobs += [(ii, c, cr) for c, cr in mine]
         heats, masks = [None] * len(jobs), [None] * len(jobs)
+        here = self._ctx_save()
         for side in SIDES:
-            idx = [i for i, (_, b) in enumerate(jobs) if b[2] - b[0] == side]
+            idx = [i for i, (_, _, b) in enumerate(jobs) if b[2] - b[0] == side]
             if not idx:
                 continue
             stacks = []
             for i in idx:
-                stack, masks[i] = self._input(*jobs[i], frames)
+                ii, c, b = jobs[i]
+                self._ctx_load(items[ii][0])                # (that frame's cameras, neighbours...)
+                stack, masks[i] = self._input(c, b, items[ii][1])
                 stacks.append(stack)
             for i, h in zip(idx, self._heat(stacks)):
                 heats[i] = h
             self.timing["calls"] += 1
             self.timing["inputs"] += len(idx)
             self.timing["pixels"] += len(idx) * side * side
+        self._ctx_load(here)
+        return jobs, heats, masks
+
+    def _decode(self, net, item):
+        """{cam: [(u, v, score), ...]}: item's peaks from _network's heatmaps (with the current
+        ball gate), in full-image pixels, best first."""
+        jobs, heats, masks = net
         out = {c: [] for c in CAMS}
-        for (c, (x0, y0, x1, y1)), heat, mask in zip(jobs, heats, masks):
+        for (ii, c, (x0, y0, x1, y1)), heat, mask in zip(jobs, heats, masks):
+            if ii != item:
+                continue
             ok = lambda u, v: ((x0 == 0 or u >= EDGE) and (x1 == self.W or u < x1 - x0 - EDGE) and
                                (y0 == 0 or v >= EDGE) and (y1 == self.H or v < y1 - y0 - EDGE))
             low = self.ball_gate is not None
@@ -276,75 +302,129 @@ class LiveBall:
                 and all(np.hypot(u - a, v - b) > 2 for a, b in paired[c])]
 
     # -- one frame ------------------------------------------------------------------------
+    CTX = ("cams", "extras", "frames_now", "scene", "ball_gate")   # per-frame state (_ctx_save)
+
+    def _ctx_save(self):
+        return {a: getattr(self, a, None) for a in self.CTX}
+
+    def _ctx_load(self, ctx):
+        for a, v in ctx.items():
+            setattr(self, a, v)
+
     def push(self, k, images, extra=None):
-        """images: {cam: BGR frame k}; extra: anything a subclass needs with it (a pose).
-        Processes frame k-STEP."""
+        """images: {cam: frame k}; extra: anything a subclass needs with it (a pose). Returns the
+        ball for frame k - latency: "pending" until there is one. With batch > 1, frames are
+        searched `batch` at a time (where to look predicted from the tracker as of the batch's
+        start; one network call per crop side for all of them), then tracked one by one."""
         self.buf.append((k, images, extra))
         if len(self.buf) <= STEP:
             return "pending"
         j = len(self.buf) - 1 - STEP
         kj, cur, ecur = self.buf[j]
         _, prev, eprev = self.buf[j - STEP] if j >= STEP else self.buf[-1]   # mirrored at the start
-        self.extras = (eprev, ecur, extra)
+        self.ready.append((kj, (prev, cur, images), (eprev, ecur, extra)))
+        if len(self.ready) >= self.batch:
+            self.outbox.extend(self._batch(self.ready))
+            self.ready = []
+        return self.outbox.popleft() if self.outbox else "pending"
+
+    def _batch(self, frames):
         tm = self.timing
-        tm["frames"] += 1
-        if not self._begin(kj, cur, ecur):
-            self.tracker.step(kj, [])
-            return None
-        if self.players is not None and self.since_players >= PLAYERS_EVERY:
-            t0 = time.perf_counter()
-            src = self._player_frames(kj, cur)
-            fp = {c: self.players.detect(src[c]) for c in CAMS}
-            self.scene = build_scene(fp["cam0"], fp["cam1"], self.cams["cam0"], self.cams["cam1"])
-            self.since_players = 0
-            tm["players"] += time.perf_counter() - t0
-        self.since_players += 1
-        self.history *= HISTORY_DECAY
-        t = next((t for t in self.tracker.tracks if t.id == self.tracker.out_id and kj - t.k <= MAX_AGE), None)
-        self.ball_gate = None if t is None else (t.predict(kj), t.gate(kj))
+        items, keep = [], []
+        # 1. Where to look, per frame (the tracker as of the batch's start, predicted ahead).
+        for kj, fr, ex in frames:
+            self.extras, self.frames_now = ex, fr
+            tm["frames"] += 1
+            if not self._begin(kj, fr[1], ex[1]):
+                keep.append(False)
+                items.append((self._ctx_save(), fr, []))
+                continue
+            keep.append(True)
+            if self.players is not None and self.since_players >= PLAYERS_EVERY:
+                t0 = time.perf_counter()
+                src = self._player_frames(kj, fr[1])
+                fp = {c: self.players.detect(src[c]) for c in CAMS}
+                self.scene = build_scene(fp["cam0"], fp["cam1"], self.cams["cam0"], self.cams["cam1"])
+                self.since_players = 0
+                tm["players"] += time.perf_counter() - t0
+            self.since_players += 1
+            self.history *= HISTORY_DECAY
+            t = next((t for t in self.tracker.tracks if t.id == self.tracker.out_id and kj - t.k <= MAX_AGE), None)
+            self.ball_gate = None if t is None else (t.predict(kj), t.gate(kj))
+            items.append((self._ctx_save(), fr, self._boxes(kj)))
+        # 2. The network, once for the batch.
         t0 = time.perf_counter()
-        self.frames_now = (prev, cur, images)           # (frame kj and its neighbours, for subclasses)
-        cands = self._candidates((prev, cur, images), self._boxes(kj))
+        net = self._network(items)
         tm["net"] += time.perf_counter() - t0
+        # 3. Pairs per frame; partners of leads (a strong peak in one camera only) in one more call.
         t0 = time.perf_counter()
+        found, extra = [None] * len(frames), []
+        for i, ((kj, _, _), ok) in enumerate(zip(frames, keep)):
+            if not ok:
+                continue
+            self._ctx_load(items[i][0])
+            cands = self._decode(net, i)
+            s = self._suggest(cands)
+            new = self._unpaired(kj, cands, s)
+            found[i] = (cands, s, new)
+            boxes = []
+            for _, c, u, v, _ in new:
+                other = CAMS[1 - CAMS.index(c)]
+                own = _clamp(round(u) - SIDES[0] // 2, round(v) - SIDES[0] // 2, SIDES[0], SIDES[0], self.W, self.H)
+                boxes.append((other, epipolar_box(self.cams[c], self.cams[other], own, self.W, self.H)))
+            extra.append((items[i][0], items[i][1], boxes))
+        tm["pair"] += time.perf_counter() - t0
+        more = None
+        if any(b for _, _, b in extra):
+            t1 = time.perf_counter()
+            more = self._network(extra)
+            tm["net"] += time.perf_counter() - t1
+        # 4. Track, frame by frame.
+        outs, e = [], 0
+        for i, ((kj, fr, ex), ok) in enumerate(zip(frames, keep)):
+            self._ctx_load(items[i][0])
+            if not ok:
+                self.tracker.step(kj, [])
+                self.cands_by_k[kj] = None
+                outs.append(None)
+                continue
+            t0 = time.perf_counter()
+            cands, s, new = found[i]
+            if extra[e][2]:
+                m = self._decode(more, e)
+                for c in CAMS:
+                    cands[c] = sorted(cands[c] + [x for x in m[c] if all(np.hypot(x[0] - a, x[1] - b) > 2
+                                                                         for a, b, _ in cands[c])],
+                                      key=lambda x: -x[2])[:KEEP_PAIRS]
+                s = self._suggest(cands)
+                new = self._unpaired(kj, cands, s)
+            e += 1
+            self.last_cands = self.cands_by_k[kj] = cands       # this frame's peaks per camera
+            self.leads = sorted(new + [l for l in self.leads if kj - l[0] < LEAD_AGE],
+                                key=lambda l: (-l[0], -l[4]))[:MAX_LEADS]
+            t = next((t for t in self.tracker.tracks if t.id == self.tracker.out_id and kj - t.k <= MAX_AGE), None)
+            self.ball_gate = None if t is None else (t.predict(kj), t.gate(kj))   # (the tracker as of now)
+            tm["pair"] += time.perf_counter() - t0
+            t0 = time.perf_counter()
+            out = self._vet(kj, self.tracker.step(kj, self._filter(kj, self._gated_pairs(cands, s))))
+            if out is not None:
+                u, v = out["cam0"]
+                self.history += [x0 + EDGE <= u < x1 - EDGE and y0 + EDGE <= v < y1 - EDGE
+                                 for x0, y0, x1, y1 in self.tiles]
+            tm["track"] += time.perf_counter() - t0
+            self._end(kj, fr[1], ex[1], out)
+            outs.append(out)
+        while len(self.cands_by_k) > 4 * self.batch + 8:
+            self.cands_by_k.pop(next(iter(self.cands_by_k)))
+        return outs
+
+    def _suggest(self, cands):
         probs = {c: np.array([x[2] for x in cands[c]], np.float32) for c in CAMS}
         adjust = None
         if self.scene is not None:
             scene = self.scene
             adjust = lambda X, uv: ball_factor(scene, X, uv)
-        s = pick_suggestion(cands, probs, self.cams, adjust=adjust, min_pair=NET_MIN_PAIR, max_err=self.stereo_err)
-        new = self._unpaired(kj, cands, s)
-        if new:
-            # Look for their partners now, not a frame later: a second, small network call.
-            t1 = time.perf_counter()
-            extra = []
-            for _, c, u, v, _ in new:
-                other = CAMS[1 - CAMS.index(c)]
-                own = _clamp(round(u) - SIDES[0] // 2, round(v) - SIDES[0] // 2, SIDES[0], SIDES[0], self.W, self.H)
-                extra.append((other, epipolar_box(self.cams[c], self.cams[other], own, self.W, self.H)))
-            more = self._candidates((prev, cur, images), extra)
-            tm["net"] += time.perf_counter() - t1
-            t0 += time.perf_counter() - t1                  # (not "pair" time)
-            for c in CAMS:
-                cands[c] = sorted(cands[c] + [m for m in more[c] if all(np.hypot(m[0] - a, m[1] - b) > 2
-                                                                        for a, b, _ in cands[c])],
-                                  key=lambda x: -x[2])[:KEEP_PAIRS]
-            probs = {c: np.array([x[2] for x in cands[c]], np.float32) for c in CAMS}
-            s = pick_suggestion(cands, probs, self.cams, adjust=adjust, min_pair=NET_MIN_PAIR, max_err=self.stereo_err)
-            new = self._unpaired(kj, cands, s)
-        self.last_cands = cands                          # this frame's peaks per camera
-        self.leads = sorted(new + [l for l in self.leads if kj - l[0] < LEAD_AGE],
-                            key=lambda l: (-l[0], -l[4]))[:MAX_LEADS]
-        tm["pair"] += time.perf_counter() - t0
-        t0 = time.perf_counter()
-        out = self._vet(kj, self.tracker.step(kj, self._filter(kj, self._gated_pairs(cands, s))))
-        if out is not None:
-            u, v = out["cam0"]
-            self.history += [x0 + EDGE <= u < x1 - EDGE and y0 + EDGE <= v < y1 - EDGE
-                             for x0, y0, x1, y1 in self.tiles]
-        tm["track"] += time.perf_counter() - t0
-        self._end(kj, cur, ecur, out)
-        return out
+        return pick_suggestion(cands, probs, self.cams, adjust=adjust, min_pair=NET_MIN_PAIR, max_err=self.stereo_err)
 
     def report(self):
         tm, n = self.timing, max(self.timing["frames"], 1)
@@ -379,7 +459,7 @@ def run_take(take, first=None, players=True, half=None, progress=print, detector
     for k in range(k0, k1):
         b = live.push(k, {c: stores[c].frame(k) for c in CAMS})
         if b != "pending":
-            res[k - STEP] = b
+            res[k - live.latency] = b
         if (k - k0 + 1) % 500 == 0:
             r = live.report()
             progress(f"{k - k0 + 1}/{k1 - k0} pairs, {r['ms_per_frame_total']} ms/frame, "

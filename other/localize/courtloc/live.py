@@ -73,7 +73,9 @@ def _on_surface(X):
 
 class LiveRobot(LiveBall):
     stereo_err = float(__import__("os").environ.get("LIVE_STEREO_ERR", 3.0))   # (moving: poses predicted between fits)
-    def __init__(self, lenses, rig, masks, net, players=None, half=None):
+    CTX = LiveBall.CTX + ("pose", "picked", "near", "bg_cache", "bg_key")
+
+    def __init__(self, lenses, rig, masks, net, players=None, half=None, batch=1):
         self.lenses, self.rig = lenses, rig
         self.warpers = [Warper(l) for l in lenses]                       # whole frames (keyframes)
         self.box_warpers = [Warper(l, grid=BOX_GRID) for l in lenses]    # the crops searched
@@ -83,7 +85,7 @@ class LiveRobot(LiveBall):
         self.colour = deque(maxlen=2 * STEP + 2)       # (pair, BGR images): for the player detector
         h, w = masks[0].shape[:2]
         dummy = {f"cam{c}": np.zeros((h, w, 3), np.uint8) for c in (0, 1)}
-        super().__init__({}, dummy, net, players, half)
+        super().__init__({}, dummy, net, players, half, batch)
         self.mask = {f"cam{c}": self.vmask[c].astype(np.float32) for c in (0, 1)}
         self.timing["warp"] = 0.0                      # crops' neighbours and background (inside "net")
         self.timing["background"] = 0.0                # the keyframe median, once per KEY_EVERY pairs
@@ -200,11 +202,15 @@ class LiveRobot(LiveBall):
         return out
 
 
-def run(take, rig, nominal, crt, out, net, start, stop, players=None, corners=True, log=print):
+def run(take, rig, nominal, crt, out, net, start, stop, players=None, corners=True, log=print, batch=None):
+    """batch: frames searched per network call (default: env LIVE_BATCH, else 1). On a GPU most of
+    a small call's cost is fixed, so batching cuts it; each frame's answer comes batch - 1 frames
+    later."""
+    batch = batch or int(__import__("os").environ.get("LIVE_BATCH", 1))
     lenses = [take.lens(0), take.lens(1)]
     masks = masks_for(take)
     trk = Tracker(lenses, rig, masks, nominal, court=crt, corners=corners)
-    live = LiveRobot(lenses, rig, masks, net, players)
+    live = LiveRobot(lenses, rig, masks, net, players, batch=batch)
     out.mkdir(parents=True, exist_ok=True)
     n_pairs = len(take.pairs)
     rv = {c: np.full((n_pairs, 3), np.nan) for c in (0, 1)}
@@ -260,15 +266,15 @@ def run(take, rig, nominal, crt, out, net, start, stop, players=None, corners=Tr
         t_all += time.perf_counter() - t0
         if ball == "pending":
             continue
-        k = pair - STEP
+        k = pair - live.latency
         p = poses.pop(k, None)
         if p is not None:
             for c in (0, 1):
                 cam = to_ball_camera(lenses[c], *rig.cam(c, *p))
                 rv[c][k], tv[c][k] = cam.rvec, cam.tvec
-        if getattr(live, "last_cands", None) is not None and live.timing["frames"] and p is not None:
-            peaks[str(k)] = {c: [[float(v) for v in q[:3]] for q in live.last_cands[c]] for c in ("cam0", "cam1")}
-            live.last_cands = None
+        kc = live.cands_by_k.pop(k, None)
+        if kc is not None and p is not None:
+            peaks[str(k)] = {c: [[float(v) for v in q[:3]] for q in kc[c]] for c in ("cam0", "cam1")}
         row = {"pair": k, "t": f"{take.pair_time(k):.4f}", "seen": int(ball is not None)}
         if ball is not None:
             seen += 1
@@ -298,6 +304,7 @@ def run(take, rig, nominal, crt, out, net, start, stop, players=None, corners=Tr
     rep["ms_per_frame_ball"] = round(1000 * t_all / n, 2)
     rep["ms_per_frame_all"] = round((max(t_all, t_pose) if parallel else t_all + t_pose) * 1000 / n, 2)
     rep["localizer_in_parallel"] = parallel
+    rep["batch"] = batch
     rep["pose_fits_per_frame"] = round(n_fit / n, 3)
     rep["ball_seen"] = seen
     rep["wall_s"] = round(time.perf_counter() - t_wall, 1)

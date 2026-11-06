@@ -201,6 +201,8 @@ def main(argv=None):
     s.add_argument("--out", help="output directory (default: <take>/localize/live)")
     s.add_argument("--no-corners", action="store_true", help="fit the painted lines only")
     s.add_argument("--no-players", action="store_true", help="skip the player check (YOLO)")
+    s.add_argument("--batch", type=int, help="frames per network call (default 1; on a GPU 3-4 cuts "
+                                             "the network's fixed cost per call, adding batch-1 frames of latency)")
     s = sub.add_parser("label-take", help="a stretch of moving footage made labellable with the "
                                           "ball tracker's tools (pick-frames, label)")
     s.add_argument("take")
@@ -301,7 +303,7 @@ def main(argv=None):
             players = UltralyticsPlayers()
         rep = run(take, rig, nominal, load_court(a.court) if a.court else None,
                   Path(a.out) if a.out else out / "live", NetDetector(a.detector), a.start, a.stop,
-                  players, corners=not a.no_corners, log=lambda m: print(m, file=sys.stderr))
+                  players, corners=not a.no_corners, log=lambda m: print(m, file=sys.stderr), batch=a.batch)
         print(json.dumps(rep, indent=1))
         return 0
     if a.cmd == "fit-labels":
