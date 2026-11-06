@@ -42,8 +42,8 @@ HALF = max(STEP, *map(abs, BG))
 # nearby frames it would be part of the background). Pixels fewer than MIN_KEYS of them see use
 # the nearby frames.
 FPS = 114.0
-KEY_EVERY = 29
-KEY_KEEP = 36             # ~9 s
+KEY_EVERY = int(__import__("os").environ.get("LIVE_KEY_EVERY", 29))   # pairs between keyframes (and background rebuilds)
+KEY_KEEP = -(-36 * 29 // KEY_EVERY)   # ~9 s of them, whatever the spacing
 KEY_AGES = (1.0, 2.0, 4.0, 8.0)
 MIN_KEYS = 3
 GRID = 4                  # px: warps are computed on this grid, then interpolated
