@@ -22,9 +22,9 @@ def frames(tracked, times):
                         {c: s[c] for c in CAMS}, np.asarray(s["X"], float)) if s else None)
 
 
-def run(tracked, times, cams, params, progress=None):
+def run(tracked, times, cams, params, progress=None, local=False):
     """{k: Prediction made at frame k}, feeding the tracker's frames one at a time."""
-    pr, out = Predictor(cams, params), {}
+    pr, out = Predictor(cams, params, local=local), {}
     for i, (k, f) in enumerate(frames(tracked, times)):
         p = pr.update(k, f)
         if p is not None and p.k == k:

@@ -130,12 +130,13 @@ class Prediction:
 
 
 class Predictor:
-    def __init__(self, cams, params, seed=0, local=True):
+    def __init__(self, cams, params, seed=0, local=False):
         """cams: {cam: Camera} (a parked rig) or camera.MovingCameras (a robot: each frame's
         pixels are fitted with that pair's own camera poses). local: mid-flight, restart the
-        path from a gravity arc through just the newest frames (the joint fit reaches back to
-        the wall hit; on a moving robot a fresh local state predicts the next 0.1-0.5 s about
-        twice as well), propagated with the same bounce physics."""
+        path from a gravity arc through just the newest frames, propagated with the same bounce
+        physics. For a moving robot: each frame's pose has its own error, so the joint fit
+        reaching back to the wall hit is biased, and the fresh local state predicts the next
+        0.1-0.5 s about twice as well. With parked cameras (exact poses) the joint fit is better."""
         self.cams, self.params, self.local = cams, params, local
         self.buf = []
         self.rng = np.random.default_rng(seed)

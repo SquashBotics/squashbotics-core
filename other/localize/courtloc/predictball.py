@@ -188,7 +188,7 @@ def predict_ball(take, played, params_from_paths, log=print, rescore=False):
     if rescore and pp.is_file():
         preds = load_predictions(played)
     else:
-        preds = run(tracked, times, cams, params, progress=log)
+        preds = run(tracked, times, cams, params, progress=log, local=True)   # (a moving robot)
         pp.write_text(json.dumps({str(k): p.to_json() for k, p in preds.items()}))
     contact, n_contacts = contact_table(preds, fitted, cams)
     rows = horizon_table(preds, fitted, times)
