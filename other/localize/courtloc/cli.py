@@ -226,6 +226,16 @@ def main(argv=None):
     s = sub.add_parser("fit-ball", help="the ball tracker's physics fit on a `play --detector` ball")
     s.add_argument("take")
     s.add_argument("--played", required=True, help="the play output directory")
+    s = sub.add_parser("label-packet", help="one self-contained .html of frames to hand-label (no repo "
+                                            "needed to label), from a label-take")
+    s.add_argument("take")
+    s.add_argument("--labels", required=True, help="the label-take directory")
+    s.add_argument("--out", required=True, help="the .html to write")
+    s.add_argument("--n", type=int, default=400, help="about this many frame pairs")
+    s = sub.add_parser("import-packet", help="a label packet's results_*.json into its label-take's labels")
+    s.add_argument("take")
+    s.add_argument("--labels", required=True, help="the label-take directory")
+    s.add_argument("results", nargs="+")
     s = sub.add_parser("predict-ball", help="physics prediction of the ball's path, run causally on a "
                                             "`live` output, scored against its fit-ball")
     s.add_argument("take")
@@ -322,6 +332,14 @@ def main(argv=None):
         rep = fit_ball(take, Path(a.played), log=lambda m: print(m, file=sys.stderr))
         print(json.dumps(rep, indent=1))
         print(f"wrote {Path(a.played) / 'fitted.json'}")
+        return 0
+    if a.cmd == "label-packet":
+        from .packet import build_packet
+        build_packet(take, Path(a.labels), Path(a.out), a.n, log=lambda m: print(m, file=sys.stderr))
+        return 0
+    if a.cmd == "import-packet":
+        from .packet import import_packet
+        import_packet(Path(a.labels), a.results, log=lambda m: print(m, file=sys.stderr))
         return 0
     if a.cmd == "predict-ball":
         from .predictball import predict_ball
