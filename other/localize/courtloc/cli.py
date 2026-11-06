@@ -192,6 +192,8 @@ def main(argv=None):
     s.add_argument("--out", help="output directory (default: <take>/localize)")
     s.add_argument("--no-corners", action="store_true", help="fit the painted lines only")
     s.add_argument("--top-down", action="store_true", help="the flat court map, not the 3D view")
+    s.add_argument("--no-predictions", action="store_true",
+                   help="don't draw --played's predictions.json (predict-ball) on the 3D panel")
     s = sub.add_parser("live", help="the real-time pipeline for a moving robot: pose + ball, "
                                     "searching small crops -> ball.csv, balltrack.json, live.json")
     s.add_argument("take")
@@ -243,7 +245,9 @@ def main(argv=None):
     s.add_argument("take")
     s.add_argument("--played", required=True, help="the live output directory (after fit-ball)")
     s.add_argument("--params-from", nargs="*", default=[], metavar="FITTED_JSON",
-                   help="other runs' fitted.json for the bounce values (default: textbook values)")
+                   help="other runs' fitted.json for the bounce values (default: --params)")
+    s.add_argument("--params", default=str(Path(__file__).resolve().parents[1] / "config/2026-10-16/physics_params.json"),
+                   help="saved bounce values (default: the Oct 16 take's)")
     s.add_argument("--rescore", action="store_true", help="score the saved predictions.json again (no rerun)")
     s = sub.add_parser("balltrack-take", help="a stretch where the robot is parked -> a balltrack take")
     s.add_argument("take")
@@ -346,7 +350,7 @@ def main(argv=None):
         return 0
     if a.cmd == "predict-ball":
         from .predictball import predict_ball
-        predict_ball(take, Path(a.played), a.params_from, log=lambda m: print(m, file=sys.stderr), rescore=a.rescore)
+        predict_ball(take, Path(a.played), a.params_from, log=lambda m: print(m, file=sys.stderr), rescore=a.rescore, params_path=a.params)
         print(f"wrote {Path(a.played) / 'predictions.json'} and {Path(a.played) / 'prediction_score.json'}")
         return 0
     if a.cmd == "balltrack-take":

@@ -318,6 +318,57 @@ class CourtPanel3D(CourtPanel):
             cv2.circle(img, c, r, col(y), -1, cv2.LINE_AA)
             cv2.circle(img, c, r, (20, 20, 20), 1, cv2.LINE_AA)
 
+    PRED = (255, 60, 230)          # BGR magenta: the predicted path
+    TARGET = (255, 210, 40)        # BGR cyan: where the robot is sent
+
+    def update_prediction(self, t, pred):
+        """pred: None, or {"path": (N, 3) world points from now on, "landing": (world point,
+        1-sigma m or None, s from now), "target": (ball world point, robot floor point, slack s,
+        reachable) or None}."""
+        self.pred = pred
+
+    def _prediction(self, img, rec):
+        p = getattr(self, "pred", None)
+        if not p:
+            return
+        path = p["path"]
+        for a, b in zip(path, path[1:]):                       # floor shadow, then the path
+            cv2.line(img, self.q(a[0], 0, a[2]), self.q(b[0], 0, b[2]), (170, 150, 190), 1, cv2.LINE_AA)
+        for i, (a, b) in enumerate(zip(path, path[1:])):
+            if (i // 3) % 2 == 0:                                # dashed: a prediction, not a track
+                cv2.line(img, self.q(*a), self.q(*b), self.PRED, 2, cv2.LINE_AA)
+        if p.get("landing"):
+            X, sd, dt = p["landing"]
+            r = max(sd or 0.0, 0.05)
+            ring = [self.q(X[0] + r * np.cos(a), 0, X[2] + r * np.sin(a)) for a in np.linspace(0, 2 * np.pi, 25)]
+            cv2.polylines(img, [np.array(ring, np.int32)], True, self.PRED, 2, cv2.LINE_AA)
+            cv2.drawMarker(img, self.q(X[0], 0, X[2]), self.PRED, cv2.MARKER_TILTED_CROSS, 10, 2, cv2.LINE_AA)
+        if p.get("target"):
+            ball, go, slack, ok = p["target"]
+            col = self.TARGET if ok else (80, 80, 230)
+            c = self.q(*ball)
+            cv2.circle(img, c, 9, col, 2, cv2.LINE_AA)
+            cv2.line(img, c, self.q(ball[0], 0, ball[2]), col, 1, cv2.LINE_AA)
+            g = self.q(go[0], 0, go[2])
+            cv2.drawMarker(img, g, col, cv2.MARKER_SQUARE, 12, 2, cv2.LINE_AA)
+            good = rec if rec.ok else self.last_good
+            if good is not None and np.isfinite(good.xyz[0]):
+                cv2.arrowedLine(img, self.q(good.xyz[0], 0, good.xyz[2]), g, col, 2, cv2.LINE_AA, tipLength=0.08)
+
+    def _prediction_text(self, img):
+        p = getattr(self, "pred", None)
+        y = self.VIEW_H - 30
+        if not p:
+            return
+        parts = []
+        if p.get("landing"):
+            parts.append(f"lands in {1000 * p['landing'][2]:.0f} ms")
+        if p.get("target"):
+            ball, _, slack, ok = p["target"]
+            parts.append(f"intercept at {ball[1]:.2f} m high, {'+' if slack >= 0 else ''}{1000 * slack:.0f} ms to spare"
+                         if ok else "intercept: can't reach in time")
+        _text(img, "PREDICTED  " + "   ".join(parts), (10, y), 0.45, self.PRED, 1)
+
     def image(self, rec):
         img = self.base.copy()
         pts = list(self.trail)
@@ -328,7 +379,9 @@ class CourtPanel3D(CourtPanel):
         good = rec if rec.ok else self.last_good
         if good is not None and np.isfinite(good.xyz[0]):
             self._robot3d(img, good, (30, 190, 30) if rec.ok else (150, 150, 150))
+        self._prediction(img, rec)
         self._ball(img)
+        self._prediction_text(img)
         self._readout(img, rec)
         return img
 

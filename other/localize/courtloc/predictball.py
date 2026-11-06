@@ -42,6 +42,14 @@ def load_run(take, played):
     return tracked, times, cams
 
 
+def params_file(path, g):
+    """Saved parameters (a physics_params.json written from params_from), with this run's g."""
+    p = {k: (dict(v) if isinstance(v, dict) else v) for k, v in DEFAULTS.items()}
+    p.update(json.loads(Path(path).read_text()))
+    p["g"] = g
+    return p
+
+
 def params_from(fitted_paths, g):
     """Bounce values pooled over other runs' fitted impacts; g from the run's own fit (it is
     fitted over every flight, not over the predictions being scored)."""
@@ -176,11 +184,12 @@ def horizon_lines(rows):
     return "\n".join(out)
 
 
-def predict_ball(take, played, params_from_paths, log=print, rescore=False):
+def predict_ball(take, played, params_from_paths, log=print, rescore=False, params_path=None):
     """Writes played/predictions.json and played/prediction_score.json; returns the score."""
     fitted = json.loads((played / "fitted.json").read_text())
     tracked, times, cams = load_run(take, played)
-    params = params_from(params_from_paths, fitted["params"]["g"])
+    params = (params_file(params_path, fitted["params"]["g"]) if params_path and not params_from_paths
+              else params_from(params_from_paths, fitted["params"]["g"]))
     log(f"params: g {params['g']:.2f}, floor e {params['floor']['e']:.2f} grip {params['floor']['grip']:.2f}, "
         f"front e {params['front']['e']:.2f}, side e {params['side']['e']:.2f} "
         f"(from {params['n_impacts']} impacts in other runs)")

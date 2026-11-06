@@ -17,7 +17,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .ball import from_ball_frame, to_ball_camera
+from .ball import _A, _b, from_ball_frame, to_ball_camera
 from .calib import masks_for
 from .render import CourtPanel, CourtPanel3D, frame
 from .track import Tracker
@@ -30,6 +30,31 @@ MATCH_MS = 6.0            # a SquashBot sample belongs to the frame whose timest
 MAX_GAP_MS = 40.0         # interpolate between samples at most this far apart
 MAX_REPROJ_PX = 10.0      # worse than this, the two cameras' balls aren't the same point
 TRAIL = 30
+PRED_KEEP = 10            # pairs a prediction is still shown after the last one made (~90 ms)
+
+
+def prediction_view(pred, t, rec):
+    """What the 3D panel draws for a live prediction at time t (render.CourtPanel3D
+    .update_prediction): the path from now on, the landing spot, and where the intercept
+    planner (placeholder robot) would send the robot from where it is."""
+    from balltrack.predict.intercept import plan
+    end = pred.path["t"][np.isfinite(pred.path["X"][:, 0])]
+    if not len(end) or t > end[-1]:
+        return None
+    ts = np.arange(t, end[-1], 0.01)
+    path = [from_ball_frame(X).tolist() for X in (pred.at(x) for x in ts) if np.isfinite(X).all()]
+    if len(path) < 2:
+        return None
+    out = {"path": path, "landing": None, "target": None}
+    if pred.landing and pred.landing["t"] > t:
+        out["landing"] = (from_ball_frame(pred.landing["X"]).tolist(), pred.landing.get("sd_m"), pred.landing["t"] - t)
+    if rec.ok and np.isfinite(rec.xyz[0]):
+        robot = (_A @ np.asarray(rec.xyz, float) + _b)[:2]
+        pl = plan(pred, t, robot)
+        if pl is not None:
+            go = from_ball_frame([pl["go"][0], pl["go"][1], 0.0]).tolist()
+            out["target"] = (from_ball_frame(pl["X"]).tolist(), go, pl["slack"], pl["reachable"])
+    return out
 FIELDS = ["pair", "t", "seen0", "seen1", "measured", "x", "y", "z", "reproj_px"]
 
 
@@ -100,9 +125,10 @@ def load_played(take, play_dir):
 
 
 def compose(take, rig, nominal, crt, tracks, out, start_s, end_s, corners=True, log=print,
-            balls=None, top_down=False):
+            balls=None, top_down=False, predictions=None):
     """top_down: the flat court map instead of the 3D view. tracks: SquashBot's per-camera pixel tracks, triangulated here with the localizer's
-    poses; or balls: the ball tracker's 3D results (load_balltrack), used as they are."""
+    poses; or balls: the ball tracker's 3D results (load_balltrack), used as they are.
+    predictions: {pair: Prediction} (predict-ball's predictions.json), drawn on the 3D panel."""
     lenses = [take.lens(0), take.lens(1)]
     trk = Tracker(lenses, rig, masks_for(take), nominal, court=crt, corners=corners)
     panel = CourtPanel() if top_down else CourtPanel3D()
@@ -114,7 +140,7 @@ def compose(take, rig, nominal, crt, tracks, out, start_s, end_s, corners=True, 
                              VIDEO_FPS, (1920 + CourtPanel.W, 600))
     px = [deque(maxlen=TRAIL), deque(maxlen=TRAIL)]
     stats = {"frames": 0, "robot_ok": 0, "ball_in_both": 0, "ball_3d": 0, "ball_3d_measured": 0}
-    next_t = None
+    next_t, cur = None, None
     fh = open(out / "ball3d.csv", "w", newline="")
     w = csv.DictWriter(fh, FIELDS)
     w.writeheader()
@@ -156,6 +182,9 @@ def compose(take, rig, nominal, crt, tracks, out, start_s, end_s, corners=True, 
                 px[c].append(None if seen[c] is None else seen[c][:2])
             panel.update(rec)
             panel.update_ball(t, X)
+            if predictions is not None and not top_down:
+                cur = predictions.get(pair, cur if cur is not None and pair - cur.k <= PRED_KEEP else None)
+                panel.update_prediction(t, None if cur is None else prediction_view(cur, t, rec))
             if next_t is None or t >= next_t:
                 writer.write(frame([a0, a1], lenses, rig, rec, crt, panel.image(rec),
                                    ball_px=[list(px[0]), list(px[1])]))
@@ -171,18 +200,21 @@ def compose(take, rig, nominal, crt, tracks, out, start_s, end_s, corners=True, 
 
 
 def main(a, take, rig, nominal, crt, out):
-    tracks, balls = [], None
+    tracks, balls, predictions = [], None, None
     if a.balltrack:
         balls = load_balltrack(Path(a.balltrack), a.segment)
     elif a.played:
         balls = load_played(take, Path(a.played))
+        if (Path(a.played) / "predictions.json").is_file() and not a.no_predictions:
+            from .predictball import load_predictions
+            predictions = load_predictions(Path(a.played))
     else:
         for path in a.squashbot:
             d = pickle.load(open(path, "rb"))
             tracks.append(PixelTrack(d["samples"]))
     s = compose(take, rig, nominal, crt, tracks, out, a.start_s, a.end_s,
                 corners=not a.no_corners, log=lambda m: print(m, file=sys.stderr), balls=balls,
-                top_down=a.top_down)
+                top_down=a.top_down, predictions=predictions)
     print(json.dumps(s, indent=1))
     print(f"wrote {out / 'compose.mp4'} and {out / 'ball3d.csv'}")
     return 0
