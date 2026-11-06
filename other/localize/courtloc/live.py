@@ -51,10 +51,47 @@ BOX_GRID = 8             # px: a crop's warp is computed on this grid (the court
 NEAR = (60, 40, 20)       # pairs back: the background where keyframes don't reach
 
 
+def _net_median(v):
+    """Median of the k = len(v) <= 4 equal-shape uint8 arrays in v (the mean of the middle two
+    for an even k, rounded down, as the sorting median), by min/max only."""
+    if len(v) == 1:
+        return v[0]
+    if len(v) == 2:
+        return ((v[0].astype(np.uint16) + v[1]) // 2).astype(np.uint8)
+    if len(v) == 3:
+        a, b, c = v
+        return np.maximum(np.minimum(a, b), np.minimum(np.maximum(a, b), c))
+    a, b, c, d = v
+    lo = np.maximum(np.minimum(a, b), np.minimum(c, d)).astype(np.uint16)
+    return ((lo + np.minimum(np.maximum(a, b), np.maximum(c, d))) // 2).astype(np.uint8)
+
+
 def _valid_median(x, ok):
     """Per-pixel median of x (n, h, w[, 3]) over the n where ok (n, h, w); 0 where none are.
-    (np.nanmedian is ~10x slower.)"""
-    ch = (lambda a: a[..., None]) if x.ndim == 4 else (lambda a: a)
+    Up to 4 uint8 images: each pattern of which images are valid at a pixel takes a min/max
+    network over just those (exact, ~10x faster than sorting); more, a sort."""
+    if len(x) > 4 or x.dtype != np.uint8:
+        return _sorted_median(x, ok)
+    code = np.zeros(ok.shape[1:], np.uint8)
+    for i in range(len(x)):
+        code |= ok[i].astype(np.uint8) << i
+    out = np.zeros(x.shape[1:], np.uint8)
+    full = (1 << len(x)) - 1
+    m = code == full
+    if m.all():
+        return _net_median(list(x))
+    if m.any():
+        out[m] = _net_median([xi[m] for xi in x])
+    for c in np.unique(code):
+        if c in (0, full):
+            continue
+        m = code == c
+        out[m] = _net_median([x[i][m] for i in range(len(x)) if c >> i & 1])
+    return out
+
+
+def _sorted_median(x, ok):
+    ch = (lambda a: a[..., None]) if x.ndim == ok.ndim + 1 else (lambda a: a)
     x = np.where(ch(ok), x.astype(np.float32), np.inf)
     x.sort(axis=0)
     n = ch(ok.sum(0)[None])
@@ -77,8 +114,7 @@ class LiveRobot(LiveBall):
 
     def __init__(self, lenses, rig, masks, net, players=None, half=None, batch=1):
         self.lenses, self.rig = lenses, rig
-        self.warpers = [Warper(l) for l in lenses]                       # whole frames (keyframes)
-        self.box_warpers = [Warper(l, grid=BOX_GRID) for l in lenses]    # the crops searched
+        self.box_warpers = [Warper(l, grid=BOX_GRID) for l in lenses]    # the crops searched, and the keyframes
         self.vmask = [m > 0 for m in masks]
         self.keys = deque(maxlen=KEY_KEEP)            # (pair, images, camera-0 pose)
         self.past = deque(maxlen=max(NEAR) + 1)       # (pair, images, camera-0 pose)
@@ -114,7 +150,7 @@ class LiveRobot(LiveBall):
             self.bg_cache = {}
             for ci in (0, 1):
                 cur = self.rig.cam(ci, *pose)
-                warp = lambda img, ps, ci=ci, cur=cur: self.warpers[ci].warp_box(
+                warp = lambda img, ps, ci=ci, cur=cur: self.box_warpers[ci].warp_box(
                     img[f"cam{ci}"], cur, self.rig.cam(ci, *ps), full, self.vmask[ci])
                 self.bg_cache[ci] = (self._median(warp), cur)
             self.bg_key = key
