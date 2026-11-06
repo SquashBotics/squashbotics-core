@@ -261,6 +261,29 @@ class LiveRobot(LiveBall):
         return out
 
 
+def _localizer_process(take, rig, nominal, crt, corners, start, stop, q):
+    """The localizer on its own (a separate process): reads the same frames, sends each pair's
+    camera-0 pose ("pose", pair, (R, t) or None), then ("done", seconds spent, full fits)."""
+    import traceback
+    try:
+        trk = Tracker([take.lens(0), take.lens(1)], rig, masks_for(take), nominal, court=crt, corners=corners)
+        t_pose, fits = 0.0, 0
+        for i, (pair, a0, a1) in enumerate(take.frames(start, stop)):
+            t = take.pair_time(pair)
+            t0 = time.perf_counter()
+            if i % POSE_EVERY == 0 or trk.seed is None:
+                rec = trk.step(pair, t, [a0, a1])
+                pose = (rec.R, rec.t_vec) if rec.R is not None else None
+                fits += 1
+            else:
+                pose = trk.predict(t) if trk.seed is not None else None
+            t_pose += time.perf_counter() - t0
+            q.put(("pose", pair, pose))
+        q.put(("done", t_pose, fits))
+    except Exception:
+        q.put(("error", traceback.format_exc()))
+
+
 def run(take, rig, nominal, crt, out, net, start, stop, players=None, corners=True, log=print, batch=None):
     """batch: frames searched per network call (default: env LIVE_BATCH, else 1). On a GPU most of
     a small call's cost is fixed, so batching cuts it; each frame's answer comes batch - 1 frames
@@ -300,9 +323,33 @@ def run(take, rig, nominal, crt, out, net, start, stop, players=None, corners=Tr
             yield i, pair, a0, a1, pose
 
     # (With the network on the CPU too, the stages share the cores and overlapping them only
-    # slows both: then one after the other.)
-    parallel = {"1": True, "0": False}.get(__import__("os").environ.get("LIVE_PARALLEL", ""), str(net.device) != "cpu")
-    if parallel:
+    # slows both: then one after the other.) LIVE_PARALLEL: "process" (default with a GPU: the
+    # localizer in a process of its own, so neither waits on Python's one-thread-at-a-time lock;
+    # on a MacBook that is ~2 ms a frame), "1" a thread, "0" one after the other.
+    mode = __import__("os").environ.get("LIVE_PARALLEL", "") or ("process" if str(net.device) != "cpu" else "0")
+    parallel = mode in ("1", "process")
+    proc = None
+    if mode == "process":
+        import multiprocessing as mp
+        ctx = mp.get_context("spawn")
+        pq = ctx.Queue(maxsize=4 * PIPELINE)
+        proc = ctx.Process(target=_localizer_process, args=(take, rig, nominal, crt, corners, start, stop, pq),
+                           daemon=True)
+        proc.start()
+
+        def from_process():
+            for i, (pair, a0, a1) in enumerate(take.frames(start, stop)):
+                msg = pq.get()
+                if msg[0] == "error":
+                    raise RuntimeError("the localizer process failed:\n" + msg[1])
+                _, pair_l, pose = msg
+                assert pair_l == pair, (pair_l, pair)
+                yield i, pair, a0, a1, pose
+            msg = pq.get()                                    # ("done", pose seconds, fits)
+            stat["pose"], stat["fits"] = msg[1], msg[2]
+
+        items = from_process()
+    elif parallel:
         q = queue.Queue(maxsize=PIPELINE)
 
         def feed():
@@ -347,8 +394,9 @@ def run(take, rig, nominal, crt, out, net, start, stop, players=None, corners=Tr
         w.writerow(row)
         if (i + 1) % 300 == 0:
             r = live.report()
-            log(f"pair {pair}: ball seen {seen}, {1000 * t_all / (i + 1):.1f} ms/frame ball, "
-                f"{1000 * stat['pose'] / (i + 1):.1f} ms/frame pose (in parallel), "
+            pose_txt = "pose in its own process" if proc is not None else \
+                f"{1000 * stat['pose'] / (i + 1):.1f} ms/frame pose{' (in parallel)' if parallel else ''}"
+            log(f"pair {pair}: ball seen {seen}, {1000 * t_all / (i + 1):.1f} ms/frame ball, {pose_txt}, "
                 f"{r['pixels_vs_whole_frames']:.0%} of the pixels")
     fh.close()
     if live.pool is not None:
@@ -357,15 +405,17 @@ def run(take, rig, nominal, crt, out, net, start, stop, players=None, corners=Tr
     rep["helpers_on_own_thread"] = live.pool is not None   # (then players and background aren't in the ball's time)
     n = max(rep["frames"], 1)
     rep["ms_per_frame"]["warp (in net)"] = round(1000 * live.timing["warp"] / n, 2)
-    if parallel:
+    if mode == "1":
         th.join()
+    if proc is not None:
+        proc.join(timeout=10)
     n_fit, t_pose = stat["fits"], stat["pose"]
     rep["ms_per_frame"]["pose"] = round(1000 * t_pose / n, 2)
     rep["ms_per_frame"]["background"] = round(1000 * live.timing["background"] / n, 2)
     # The pipeline keeps up if each stage does: the slower one sets the pace (~8.8 ms real time).
     rep["ms_per_frame_ball"] = round(1000 * t_all / n, 2)
     rep["ms_per_frame_all"] = round((max(t_all, t_pose) if parallel else t_all + t_pose) * 1000 / n, 2)
-    rep["localizer_in_parallel"] = parallel
+    rep["localizer_in_parallel"] = {"process": "process", "1": "thread"}.get(mode, False)
     rep["batch"] = batch
     rep["pose_fits_per_frame"] = round(n_fit / n, 3)
     rep["ball_seen"] = seen
