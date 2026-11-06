@@ -221,7 +221,7 @@ def main(argv=None):
     s.add_argument("take")
     s.add_argument("--labels", required=True, help="the label-take directory, labelled")
     s.add_argument("--out", required=True, help="directory for the .npz inputs")
-    s.add_argument("--fit-labels", action="store_true", help="use fit-labels' labels (source fit)")
+    s.add_argument("--fit-labels", action="store_true", help="use fit-labels' labels (source fit) too, besides any clicked ones")
     s.add_argument("--rig", help="rig.json (default: <take>/localize/rig.json)")
     s.add_argument("--court", help="court.json from survey (default: regulation lines)")
     s = sub.add_parser("fit-labels", help="labels from the physics fit on a (no-videos) label-take")
@@ -340,7 +340,7 @@ def main(argv=None):
             print(json.dumps(rep, indent=1))
         else:
             saved = labelling.build_training(take, rig, nominal, crt, Path(a.labels), Path(a.out), log=log,
-                                             sources=("fit",) if a.fit_labels else ("human",))
+                                             sources=("fit", "human") if a.fit_labels else ("human",))
             print(f"{len(saved)} inputs -> {a.out}")
         return 0
     if a.cmd == "fit-ball":
