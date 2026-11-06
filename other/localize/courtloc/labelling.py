@@ -109,6 +109,9 @@ class _Replay(LiveRobot):
     def _candidates(self, frames, boxes):
         return {c: [] for c in CAMS}
 
+    def _network(self, items):
+        return [], [], []                       # (the batched search's network call: none either)
+
     def _end(self, k, images, pose, ball):
         super()._end(k, images, pose, ball)
         if k in self.want and pose is not None:
