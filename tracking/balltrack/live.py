@@ -51,7 +51,7 @@ WINDOW_GATES = 1.0        # window half-side = this many tracker gates + EDGE
 MAX_AGE = 2               # frames since a track was seen for its window to be trusted
 MAX_FOLLOW = 3            # tracks followed with windows while there is no ball
 DEPTHS = np.geomspace(1.5, 14.0, 8)   # m: depths a ball can be at, for epipolar boxes
-SCAN_LOST = 2             # camera 0 tiles per frame while there is no ball
+SCAN_LOST = int(__import__("os").environ.get("LIVE_SCAN_LOST", 2))   # camera 0 tiles per frame while there is no ball
 SCAN_EVERY = 4            # one tile every this many frames while there is
 HISTORY_WEIGHT = 4.0      # scan order: the share of recent balls in a tile x this, plus its age in sweeps
 HISTORY_DECAY = 0.999     # per frame (half-life ~6 s)
