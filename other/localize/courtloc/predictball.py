@@ -1,0 +1,143 @@
+"""Physics prediction of the ball's path from the moving robot (`python -m courtloc predict-ball`).
+
+The ball tracker's prediction engine (tracking/balltrack/predict: once the ball comes off the front
+wall, a joint pixel fit of the incoming flight and the rebound, propagated with gravity, drag and
+bounces off the floor and walls) is fed the live pipeline's output one frame at a time, causally,
+with each frame pair's own camera poses. It is scored against the offline physics fit of the same
+run (fitted.json, which saw every frame): the error of the predicted position HORIZONS ahead, by
+time since the wall hit, which is what an intercept needs (where the ball will be when the robot
+gets there), plus the engine's own landing table.
+
+Bounce restitution and grip come from other stretches' fits (--params-from), so a held-out
+stretch is not scored with values measured on itself.
+"""
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tracking"))
+from balltrack.camera import MovingCameras                 # noqa: E402
+from balltrack.predict.engine import Prediction             # noqa: E402
+from balltrack.predict.evaluate import run, score, table    # noqa: E402
+from balltrack.predict.params import DEFAULTS, bounce_params  # noqa: E402
+
+HORIZONS = (0.1, 0.25, 0.5, 1.0)       # s ahead of the moment a prediction is made
+SINCE_WALL = (0.03, 0.05, 0.1, 0.2)    # s after the wall hit: report the prediction made by then
+MAX_DT = 0.006                         # a fitted frame this close to the target time is the truth
+
+
+def load_run(take, played):
+    d = json.loads((played / "balltrack.json").read_text())
+    z = np.load(played / "balltrack_cams.npz")
+    lenses = {f"cam{c}": (take.lens(c).K, take.lens(c).dist) for c in (0, 1)}
+    cams = MovingCameras(lenses, {"cam0": z["rvec0"], "cam1": z["rvec1"]},
+                         {"cam0": z["tvec0"], "cam1": z["tvec1"]}, tuple(take.lens(0).size))
+    stereo = {k: v for k, v in d["stereo"].items() if v}
+    ks = [int(k) for k in stereo]
+    tracked = {"k0": min(ks), "k1": max(ks) + 1, "stereo": stereo}
+    times = {"cam0": z["t0"], "cam1": z["t1"], "mid": z["tmid"]}
+    return tracked, times, cams
+
+
+def params_from(fitted_paths, g):
+    """Bounce values pooled over other runs' fitted impacts; g from the run's own fit (it is
+    fitted over every flight, not over the predictions being scored)."""
+    impacts = [i for p in fitted_paths for i in json.loads(Path(p).read_text())["impacts"]]
+    p = {k: (dict(v) if isinstance(v, dict) else v) for k, v in DEFAULTS.items()}
+    p.update(bounce_params(impacts))
+    p["g"], p["n_impacts"] = g, len(impacts)
+    return p
+
+
+def _truth_at(fitted, times, t, until):
+    """The fitted position at time t, if t is before `until` (a racket hit ends the shot)."""
+    if t >= until:
+        return None
+    k = int(np.searchsorted(times["mid"], t))
+    for kk in (k - 1, k):
+        if 0 <= kk < len(times["mid"]) and abs(times["mid"][kk] - t) < MAX_DT and str(kk) in fitted["frames"]:
+            return np.array(fitted["frames"][str(kk)]["X"])
+    return None
+
+
+def _shot_end(fitted, wall_t):
+    """The fitted rally's next racket hit after a front-wall hit near wall_t (inf if none)."""
+    fronts = [i for i in fitted["impacts"] if i["surface"] == "front" and abs(i["t"] - wall_t) < 0.03]
+    if not fronts:
+        return None
+    by_before = {i["flight_before"]: i for i in fitted["impacts"]}
+    cur = by_before.get(fronts[0]["flight_after"])
+    while cur is not None:
+        if cur["surface"] == "racket":
+            return cur["t"]
+        cur = by_before.get(cur["flight_after"])
+    return np.inf
+
+
+def horizon_table(preds, fitted, times):
+    """For each SINCE_WALL: the last prediction made by then on each shot; its position error
+    HORIZONS ahead (median and 90th percentile, cm) and how many shots had a truth there."""
+    shots = {}
+    for p in sorted(preds.values(), key=lambda p: p.k):
+        shots.setdefault(round(p.wall["t"], 2), []).append(p)
+    rows = []
+    for s in SINCE_WALL:
+        errs = {h: [] for h in HORIZONS}
+        n = 0
+        for ps in shots.values():
+            end = _shot_end(fitted, ps[0].wall["t"])
+            if end is None:
+                continue                                  # no fitted wall hit there: not a real shot
+            made = [p for p in ps if p.t_made - p.wall["t"] <= s]
+            if not made:
+                continue
+            p, n = made[-1], n + 1
+            for h in HORIZONS:
+                X = _truth_at(fitted, times, p.t_made + h, end)
+                Y = p.at(p.t_made + h)
+                if X is not None and np.isfinite(Y).all():
+                    errs[h].append(100 * float(np.linalg.norm(Y - X)))
+        rows.append({"since_wall_ms": round(1000 * s), "shots": n,
+                     **{f"{int(1000 * h)}ms": ({"median_cm": round(float(np.median(e)), 1),
+                                                "p90_cm": round(float(np.percentile(e, 90)), 1), "n": len(e)}
+                                               if e else None) for h, e in errs.items()}})
+    return rows
+
+
+def horizon_lines(rows):
+    head = "after wall | shots | " + " | ".join(f"{int(1000 * h)} ms ahead (med / p90, n)" for h in HORIZONS)
+    out = [head]
+    for r in rows:
+        cells = []
+        for h in HORIZONS:
+            c = r[f"{int(1000 * h)}ms"]
+            cells.append("-" if c is None else f"{c['median_cm']:.0f} / {c['p90_cm']:.0f} cm ({c['n']})")
+        out.append(f"{r['since_wall_ms']:>7} ms | {r['shots']:>5} | " + " | ".join(cells))
+    return "\n".join(out)
+
+
+def predict_ball(take, played, params_from_paths, log=print):
+    """Writes played/predictions.json and played/prediction_score.json; returns the score."""
+    fitted = json.loads((played / "fitted.json").read_text())
+    tracked, times, cams = load_run(take, played)
+    params = params_from(params_from_paths, fitted["params"]["g"])
+    log(f"params: g {params['g']:.2f}, floor e {params['floor']['e']:.2f} grip {params['floor']['grip']:.2f}, "
+        f"front e {params['front']['e']:.2f}, side e {params['side']['e']:.2f} "
+        f"(from {params['n_impacts']} impacts in other runs)")
+    preds = run(tracked, times, cams, params, progress=log)
+    (played / "predictions.json").write_text(json.dumps({str(k): p.to_json() for k, p in preds.items()}))
+    rows = horizon_table(preds, fitted, times)
+    landing = score(preds, fitted, times)
+    log(f"{len(preds)} frames with a prediction, {len({round(p.wall['t'], 2) for p in preds.values()})} shots")
+    log(horizon_lines(rows))
+    log(table(landing))
+    res = {"params": params, "horizons": rows, "landing": landing}
+    (played / "prediction_score.json").write_text(json.dumps(res, indent=1))
+    return res
+
+
+def load_predictions(played):
+    d = json.loads((played / "predictions.json").read_text())
+    return {int(k): Prediction.from_json(v) for k, v in d.items()}

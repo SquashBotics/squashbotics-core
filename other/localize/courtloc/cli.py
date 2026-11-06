@@ -226,6 +226,12 @@ def main(argv=None):
     s = sub.add_parser("fit-ball", help="the ball tracker's physics fit on a `play --detector` ball")
     s.add_argument("take")
     s.add_argument("--played", required=True, help="the play output directory")
+    s = sub.add_parser("predict-ball", help="physics prediction of the ball's path, run causally on a "
+                                            "`live` output, scored against its fit-ball")
+    s.add_argument("take")
+    s.add_argument("--played", required=True, help="the live output directory (after fit-ball)")
+    s.add_argument("--params-from", nargs="*", default=[], metavar="FITTED_JSON",
+                   help="other runs' fitted.json for the bounce values (default: textbook values)")
     s = sub.add_parser("balltrack-take", help="a stretch where the robot is parked -> a balltrack take")
     s.add_argument("take")
     s.add_argument("--from-s", type=float, required=True)
@@ -316,6 +322,11 @@ def main(argv=None):
         rep = fit_ball(take, Path(a.played), log=lambda m: print(m, file=sys.stderr))
         print(json.dumps(rep, indent=1))
         print(f"wrote {Path(a.played) / 'fitted.json'}")
+        return 0
+    if a.cmd == "predict-ball":
+        from .predictball import predict_ball
+        predict_ball(take, Path(a.played), a.params_from, log=lambda m: print(m, file=sys.stderr))
+        print(f"wrote {Path(a.played) / 'predictions.json'} and {Path(a.played) / 'prediction_score.json'}")
         return 0
     if a.cmd == "balltrack-take":
         from .balltake import balltrack_take

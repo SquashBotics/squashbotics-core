@@ -29,6 +29,7 @@ from ..court import LENGTH, WIDTH
 from ..physics.flight import BALL_R, simulate, simulate_each
 from ..physics.impacts import PLANES
 from ..physics.lsq import solve
+from ..physics.fit import _cams_at
 from ..physics.refine import Obs, _Chain
 from ..physics.segment import OUTLIER, _parabola, whiteners
 from .propagate import propagate
@@ -127,6 +128,8 @@ class Prediction:
 
 class Predictor:
     def __init__(self, cams, params, seed=0):
+        """cams: {cam: Camera} (a parked rig) or camera.MovingCameras (a robot: each frame's
+        pixels are fitted with that pair's own camera poses)."""
         self.cams, self.params = cams, params
         self.buf = []
         self.rng = np.random.default_rng(seed)
@@ -166,7 +169,8 @@ class Predictor:
         if not np.isfinite(X).all():
             return False
         lim = DEVIATE_HELD_PX if self.pred.held else DEVIATE_PX
-        return any(np.linalg.norm(self.cams[c].project(X[None])[0] - np.asarray(frame.uv[c])) > lim for c in CAMS)
+        cams = _cams_at(self.cams, frame.k)
+        return any(np.linalg.norm(cams[c].project(X[None])[0] - np.asarray(frame.uv[c])) > lim for c in CAMS)
 
     # --- wall detection -------------------------------------------------------------------
     def _detect(self, frame):
@@ -180,7 +184,7 @@ class Predictor:
             return False
         t = np.array([f.t for f in pre])
         X = np.array([f.X for f in pre])
-        p0, v0, keep = robust_arc(t, X, self.cams, self.params["g"])
+        p0, v0, keep = robust_arc(t, X, _cams_at(self.cams, frame.k), self.params["g"])
         if v0[1] < MIN_VY or keep.sum() < MIN_PRE or not keep[-1]:
             return False
         tau = t[0] + (WALL_Y - p0[1]) / v0[1]
