@@ -176,6 +176,18 @@ class Warper:
         hit = cache[1][key[2]] = (np.nan_to_num(P), ok, fx, fy, (gy1 - gy0, gx1 - gx0))
         return hit
 
+    def box_coarse(self, cur, src, box):
+        """For warp_box on the device (gpuwarp): (where the box's coarse grid points read the
+        source, (gh, gw, 2) px, -1e4 where nowhere; the box pixels' grid columns (w,), rows
+        (h,)), or None when the camera is still (the source as it is)."""
+        if still(cur, src):
+            return None
+        P, ok0, fx, fy, shape = self._box_points(cur, box)
+        Rs, ts = src
+        uv, ok = self.lens.project_cam(P @ Rs.T + ts)
+        uv[~(ok & ok0)] = -1e4
+        return uv.reshape(*shape, 2), fx[0], fy[:, 0]
+
     def warp_box(self, img, cur, src, box, src_mask=None):
         """warp() for only the pixels of box = (x0, y0, x1, y1): (crop, valid crop or None).
         The work is the box's, not the frame's (for searching a few small windows live)."""

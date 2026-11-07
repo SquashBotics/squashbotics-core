@@ -207,13 +207,30 @@ class LiveBall:
         return boxes
 
     # -- the network ----------------------------------------------------------------------
-    def _heat(self, raws):
+    def _heat(self, raws, mask=None):
         """Heatmaps for (4, h, w) uint8 stacks: uploaded as bytes (a sixth of the float input),
-        the network input built on the device."""
+        the network input built on the device. raws may be a (B, 4, h, w) uint8 tensor already
+        on the device (with its (B, h, w) valid mask: applied before the download)."""
         with self.gpu, torch.no_grad():
-            x = _to_input(torch.from_numpy(np.stack(raws)).to(self.dev))
+            raw = raws if torch.is_tensor(raws) else torch.from_numpy(np.stack(raws)).to(self.dev)
+            x = _to_input(raw)
             x = x.half() if self.half else x
-            return torch.sigmoid(self.model(x))[:, 0].float().cpu().numpy()
+            h = torch.sigmoid(self.model(x))[:, 0].float()
+            if mask is not None:
+                h = h * mask
+            return h.cpu().numpy()
+
+    def _side_inputs(self, jobs, idx, items):
+        """The (4, h, w) uint8 stacks and valid masks for jobs[idx] (all one crop side), each in
+        its own frame's context. (A subclass may return them on the device: see _heat.)"""
+        stacks, masks = [], []
+        for i in idx:
+            ii, c, b = jobs[i]
+            self._ctx_load(items[ii][0])                    # (that frame's cameras, neighbours...)
+            stack, m = self._input_raw(c, b, items[ii][1])
+            stacks.append(stack)
+            masks.append(m)
+        return stacks, masks
 
     def _candidates(self, frames, boxes):
         """{cam: [(u, v, score), ...]} in full-image pixels, best first."""
@@ -238,14 +255,13 @@ class LiveBall:
             idx = [i for i, (_, _, b) in enumerate(jobs) if b[2] - b[0] == side]
             if not idx:
                 continue
-            stacks = []
-            for i in idx:
-                ii, c, b = jobs[i]
-                self._ctx_load(items[ii][0])                # (that frame's cameras, neighbours...)
-                stack, masks[i] = self._input_raw(c, b, items[ii][1])
-                stacks.append(stack)
-            for i, h in zip(idx, self._heat(stacks)):
-                heats[i] = h
+            stacks, ms = self._side_inputs(jobs, idx, items)
+            if torch.is_tensor(ms):                         # (masks on the device: applied there)
+                hs, ms = self._heat(stacks, ms), [1.0] * len(idx)
+            else:
+                hs = self._heat(stacks)
+            for i, h, m in zip(idx, hs, ms):
+                heats[i], masks[i] = h, m
             self.timing["calls"] += 1
             self.timing["inputs"] += len(idx)
             self.timing["pixels"] += len(idx) * side * side

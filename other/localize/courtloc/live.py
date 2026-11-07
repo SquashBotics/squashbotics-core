@@ -32,9 +32,11 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+import torch
 
 from .ball import KEY_AGES, KEY_EVERY, KEY_KEEP, MIN_KEYS, FPS, Warper, from_ball_frame, to_ball_camera
 from .calib import masks_for
+from .gpuwarp import WarpBatch
 from .track import Tracker
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tracking"))
@@ -129,6 +131,8 @@ class LiveRobot(LiveBall):
         dummy = {f"cam{c}": np.zeros((h, w, 3), np.uint8) for c in (0, 1)}
         super().__init__({}, dummy, net, players, half, batch, helpers)
         self.mask = {f"cam{c}": self.vmask[c].astype(np.float32) for c in (0, 1)}
+        # The crops' warps on the network's device (gpuwarp; off: cv2 on the CPU, as before).
+        self.gpu_warp = __import__("os").environ.get("LIVE_GPU_WARP", "0") == "1"
         self.timing["warp"] = 0.0                      # crops' neighbours and background (inside "net")
         self.timing["background"] = 0.0                # the keyframe median, once per KEY_EVERY pairs
         self.track_X, self.fixtures = {}, []
@@ -219,6 +223,54 @@ class LiveRobot(LiveBall):
         bg = self._background(ci, c, box, cur, warp)
         self.timing["warp"] += time.perf_counter() - t0
         return np.stack([p, cur_img[c][y0:y1, x0:x1], n, bg]), mask.astype(np.float32)
+
+    def _side_inputs(self, jobs, idx, items):
+        """With gpu_warp: _input_raw for all of jobs[idx] at once, warped on the device."""
+        if not self.gpu_warp:
+            return super()._side_inputs(jobs, idx, items)
+        t0 = time.perf_counter()
+        b0 = jobs[idx[0]][2]
+        wb = WarpBatch(b0[3] - b0[1], b0[2] - b0[0])
+        refs = []
+        for i in idx:
+            ii, c, box = jobs[i]
+            self._ctx_load(items[ii][0])                    # (that frame's pose, neighbours...)
+            ci = int(c[-1])
+            cur = self.rig.cam(ci, *self.pose)
+            x0, y0, x1, y1 = box
+            prev, cur_img, nxt = items[ii][1]
+            bw = self.box_warpers[ci]
+            vm = self.vmask[ci]
+
+            def src(img, pose, mask):
+                s = bw.box_coarse(cur, self.rig.cam(ci, *pose), box)
+                if s is None:
+                    return wb.add_direct(img[y0:y1, x0:x1], None if mask is None else mask[y0:y1, x0:x1])
+                return wb.add_warp(img, mask, *s)
+
+            eprev, _, enxt = self.extras
+            r_p = src(prev[c], eprev, vm)
+            r_n = src(nxt[c], enxt, vm)
+            r_c = wb.add_direct(cur_img[c][y0:y1, x0:x1], vm[y0:y1, x0:x1])
+            if self.bg_cache:
+                img, s = self.bg_cache[ci]
+                r_b = self._bg_ref(wb, bw, img, cur, s, box)
+            else:
+                warp = lambda im, pose: bw.warp_box(im[ci] if isinstance(im, list) else im[c],
+                                                    cur, self.rig.cam(ci, *pose), box, vm)
+                r_b = wb.add_direct(self._background(ci, c, box, cur, warp))
+            refs.append(((r_p, r_c, r_n, r_b), (r_c, r_p, r_n)))
+        with self.gpu, torch.no_grad():
+            x, m = wb.build(self.dev, refs)
+        self.timing["warp"] += time.perf_counter() - t0
+        return x, m
+
+    @staticmethod
+    def _bg_ref(wb, bw, img, cur, src_pose, box):
+        """The cached background (whole frame, made at src_pose) for box, as warp_box."""
+        x0, y0, x1, y1 = box
+        s = bw.box_coarse(cur, src_pose, box)
+        return wb.add_direct(img[y0:y1, x0:x1]) if s is None else wb.add_warp(img, None, *s)
 
     def _background(self, ci, c, box, cur, warp):
         """The box's background: the cached keyframe median warped into this view, or before
