@@ -50,17 +50,22 @@ def _frames(lt):
 
 
 def _grab(video, wanted):
-    """{frame index: JPEG bytes} for the wanted frames, reading the video in order."""
+    """{frame index: JPEG bytes} for the wanted frames, reading the video in order from its
+    start: seeking in MJPEG .mkv isn't frame-accurate (it landed frames off, so the clicks
+    were saved on the wrong frames)."""
     cap = cv2.VideoCapture(str(video))
-    lo, hi = min(wanted), max(wanted)
-    cap.set(cv2.CAP_PROP_POS_FRAMES, lo)
-    i, out = lo, {}
+    hi = max(wanted)
+    i, out = 0, {}
     while i <= hi:
+        if i not in wanted:
+            if not cap.grab():
+                break
+            i += 1
+            continue
         ok, img = cap.read()
         if not ok:
             break
-        if i in wanted:
-            out[i] = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, JPEG_Q])[1].tobytes()
+        out[i] = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, JPEG_Q])[1].tobytes()
         i += 1
     cap.release()
     return out
