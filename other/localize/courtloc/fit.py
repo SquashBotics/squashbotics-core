@@ -32,6 +32,8 @@ SCHEDULE = (24, 24, 16, 16, 10, 10, 6, 6, 4, 3)   # search half-widths per itera
 TRACK_SCHEDULE = (6, 3)                  # seeded from the previous frame's pose
 EXTRA_ITERS = 3           # more iterations at the last radius until the pose stops moving
 MARGIN_PX = 6             # profile reaches this far past the search radius (stripe centring)
+STOP_ROT = float(__import__("os").environ.get("FIT_STOP_ROT", 5e-4))   # rad: a step this small (and ...
+STOP_M = float(__import__("os").environ.get("FIT_STOP_M", 5e-3))       # ... this, m) ends the fit
 
 
 @dataclass
@@ -315,7 +317,7 @@ def fit_pose(views, rig, R, t, schedule=SCHEDULE, prior=None, floor=None, court=
         lam = 1e-3 * np.trace(A) / 6
         step = -np.linalg.solve(A + lam * np.eye(6), g)
         R, t = perturb(R, t, step)
-        small = np.linalg.norm(step[:3]) < 5e-5 and np.linalg.norm(step[3:]) < 5e-4
+        small = np.linalg.norm(step[:3]) < STOP_ROT and np.linalg.norm(step[3:]) < STOP_M
         if small and it >= len(schedule) - EXTRA_ITERS - 1:
             break
     # The last step was tiny: score the final pose against the last search's measurements
