@@ -98,7 +98,8 @@ def fit_tracked(tracked, peaks, times, cams, progress=print):
         cg, ck = ch["g"], ch["k"]
         for i, f in enumerate(ch["flights"]):
             flights.append({"id": base + i, "t0": f["t0"], "t1": f["t1"], "p0": f["p0"], "v0": f["v0"],
-                            "pairs": f["pairs"], "outliers": f["outliers"], "chain_ok": ch["ok"]})
+                            "pairs": f["pairs"], "outliers": f["outliers"], "chain_ok": ch["ok"],
+                            **({"chain_why": ch["why"]} if "why" in ch else {})})
         for imp in ch["impacts"]:
             impacts.append({k: imp[k] for k in ("t", "X", "surface", "speed_in", "speed_out",
                                                  "restitution", "grip")}

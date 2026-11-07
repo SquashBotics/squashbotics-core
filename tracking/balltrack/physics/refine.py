@@ -32,6 +32,7 @@ SLACK = 0.03               # s: observations this far outside a flight may still
 MIN_OBS_GK = 60            # observations for a chain to help estimate g and k
 MIN_FLIGHT_S = 0.035       # s: half pass 1's shortest flight
 MAX_EDITS = 3
+PX_WORSE_REL, PX_WORSE_ABS = 1.15, 0.1   # pass 2 kept unless its median px is worse than this
 
 
 @dataclass
@@ -224,12 +225,12 @@ def _refine_chain(chain, obs, cams, g, kd, free_gk):
     px1 = _pass1_px(chain, model, g, kd) if len(model.obs.t) else np.inf
     fallback = dict(chain, g=g, k=kd, cov_gk=None, px_median=px1, px_median_pass1=px1, ok=False)
     if len(model.obs.t) < 3 * len(model.x0):
-        return fallback
+        return dict(fallback, why="few_obs")
     cur, edits = chain, 0
     for _ in range(MAX_EDITS + 2):
         res = solve(model.residuals, model.x0, f_scale=PX, n_exact=model.n_exact)
         if not res.ok:
-            return fallback
+            return dict(fallback, why="solve")
         out = _result(cur, model, res.x, res)
         shorter = drop_short(out) if edits < MAX_EDITS else None
         if shorter is not None:
@@ -240,13 +241,15 @@ def _refine_chain(chain, obs, cams, g, kd, free_gk):
             break
         model = _Chain(cur, obs, cams, g, kd, free_gk, [imp["surface"] for imp in cur["impacts"]])
         if len(model.obs.t) < 3 * len(model.x0):
-            return fallback
+            return dict(fallback, why="few_obs")
     else:
-        return fallback                           # still changing after every round: unstable
+        return dict(fallback, why="unstable")     # still changing after every round
     px1 = _pass1_px(chain, model, g, kd)
     px2 = float(np.median(_px_errors(model, res.x)))
-    if not np.isfinite(px2) or px2 > px1:
-        return fallback
+    # The fit minimises a robust loss, not the median: a median a little above pass 1's is
+    # normal for a sound fit (rejecting it threw whole rallies away on 0.70 -> 0.71 px).
+    if not np.isfinite(px2) or px2 > max(PX_WORSE_REL * px1, px1 + PX_WORSE_ABS):
+        return dict(fallback, why=f"worse {px1:.2f}->{px2:.2f}")
     return dict(out, px_median=px2, px_median_pass1=px1, ok=True)
 
 
