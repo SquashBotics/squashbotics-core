@@ -227,6 +227,7 @@ def _refine_chain(chain, obs, cams, g, kd, free_gk):
     if len(model.obs.t) < 3 * len(model.x0):
         return dict(fallback, why="few_obs")
     cur, edits = chain, 0
+    tried = {tuple(model.surfaces)}
     for _ in range(MAX_EDITS + 2):
         res = solve(model.residuals, model.x0, f_scale=PX, n_exact=model.n_exact)
         if not res.ok:
@@ -236,6 +237,12 @@ def _refine_chain(chain, obs, cams, g, kd, free_gk):
         if shorter is not None:
             cur, edits = shorter, edits + 1
         elif [imp["surface"] for imp in out["impacts"]] != model.surfaces:
+            new = tuple(imp["surface"] for imp in out["impacts"])
+            if new in tried:
+                # An impact flips between surfaces it is equally near (a corner): this
+                # labelling's fit stands rather than the whole chain falling back.
+                break
+            tried.add(new)
             cur = dict(cur, impacts=[dict(a, surface=b["surface"]) for a, b in zip(cur["impacts"], out["impacts"])])
         else:
             break
