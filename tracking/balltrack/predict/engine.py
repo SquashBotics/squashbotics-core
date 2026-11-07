@@ -51,6 +51,7 @@ N_DRAWS = 64
 HORIZON = 2.0         # s of path from the wall
 PRIOR_N = tuple(float(x) for x in __import__("os").environ.get("PREDICT_PRIOR_N", "0.08,0.3").split(","))   # prior spread of the rebound into the wall: 8% of the speed in + 0.3 m/s (measured: ~7% robust)
 PRIOR_T = tuple(float(x) for x in __import__("os").environ.get("PREDICT_PRIOR_T", "0.15,0.5").split(","))   # ...and along it: 15% + 0.5 m/s (measured grip: ~5% robust, 9% sd)
+PX_SIGMA = float(__import__("os").environ.get("PREDICT_PX_SIGMA", 1.0))   # px: a pixel's weight against the priors
 BOUNCE_SEEN_S = 3 / 114  # a predicted bounce joins the fit once the ball is this far past it
 MAX_BOUNCES = 3          # bounces after the front wall that join the fit; then the prediction is held
 GROUP = {"front": "front", "left": "side", "right": "side", "back": "back", "floor": "floor"}
@@ -249,7 +250,12 @@ class Predictor:
         with np.errstate(all="ignore"):
             model = _Chain(self._chain(frame.t), self._obs(self.pre + self.post), self.cams, g, kd, False,
                            [s for s, _, _ in self.impacts])
-            fun = lambda X: np.hstack([model.residuals(X), self._bounce_prior(X, model)])
+            npx = 2 * len(model.obs.t)
+
+            def fun(X):
+                r = model.residuals(X)
+                r[:, :npx] /= PX_SIGMA                    # (the plane terms after them stay exact)
+                return np.hstack([r, self._bounce_prior(X, model)])
             res = solve(fun, model.x0, f_scale=1.0, n_exact=model.n_exact + 3 * len(self.impacts))
             if not res.ok:
                 return self.pred
