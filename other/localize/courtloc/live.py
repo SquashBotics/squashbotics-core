@@ -37,7 +37,7 @@ import torch
 from .ball import KEY_AGES, KEY_EVERY, KEY_KEEP, MIN_KEYS, FPS, Warper, from_ball_frame, to_ball_camera
 from .calib import masks_for
 from .gpuwarp import WarpBatch, valid_median
-from .track import Tracker
+from .track import Tracker, _extrapolate
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tracking"))
 from balltrack.live import STEP, LiveBall      # noqa: E402
@@ -48,6 +48,7 @@ FIXTURE_M = 0.06         # a track this still (m)... (detections wobble a few cm
 FIXTURE_FRAMES = 6       # ...this many frames...
 SURFACE_M = 0.06         # ...this close to the floor or a wall is a fixture, not a ball
 POSE_EVERY = int(__import__("os").environ.get("LIVE_POSE_EVERY", 4))   # the localizer's full fit every this many pairs, its prediction between
+POSE_INTERP = __import__("os").environ.get("LIVE_POSE_INTERP", "0") == "1"   # poses between fits interpolated (_interpolated)
 PIPELINE = 3             # pairs the localizer may run ahead of the ball
 BOX_GRID = 8             # px: a crop's warp is computed on this grid (the court is planes: smooth)
 NEAR = (60, 40, 20)       # pairs back: the background where keyframes don't reach
@@ -347,6 +348,32 @@ class LiveRobot(LiveBall):
         return out
 
 
+def _interpolated(items, pair_time):
+    """The pairs between two full localizer fits with their poses interpolated between those fits
+    instead of extrapolated from the two before (pose error p95 ~0.5 -> ~0.25 deg on the moving
+    stretches): each waits for the next fit, which the ball stage, answering for pair k only at
+    k + STEP, mostly has by then (at most one pair of extra latency, for the pair after a fit)."""
+    buf, last = [], None
+    for it in items:
+        i, pair, a0, a1, pose = it
+        if i % POSE_EVERY:
+            if last is None:
+                yield it
+            else:
+                buf.append(it)
+            continue
+        if pose is not None and last is not None:
+            cur = (pose[0], pose[1], pair_time(pair))
+            for bi, bp, b0, b1, bpose in buf:
+                yield bi, bp, b0, b1, None if bpose is None else _extrapolate(last, cur, pair_time(bp))
+        else:
+            yield from buf
+        buf = []
+        yield it
+        last = None if pose is None else (pose[0], pose[1], pair_time(pair))
+    yield from buf
+
+
 def _localizer_process(take, rig, nominal, crt, corners, start, stop, q):
     """The localizer on its own (a separate process): reads the same frames, sends each pair's
     camera-0 pose ("pose", pair, (R, t) or None), then ("done", seconds spent, full fits)."""
@@ -450,6 +477,8 @@ def run(take, rig, nominal, crt, out, net, start, stop, players=None, corners=Tr
         items = iter(q.get, None)
     else:
         items = localized()
+    if POSE_INTERP:
+        items = _interpolated(items, take.pair_time)
     for item in items:
         i, pair, a0, a1, pose = item
         t0 = time.perf_counter()
