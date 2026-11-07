@@ -48,7 +48,7 @@ FIXTURE_M = 0.06         # a track this still (m)... (detections wobble a few cm
 FIXTURE_FRAMES = 6       # ...this many frames...
 SURFACE_M = 0.06         # ...this close to the floor or a wall is a fixture, not a ball
 POSE_EVERY = int(__import__("os").environ.get("LIVE_POSE_EVERY", 4))   # the localizer's full fit every this many pairs, its prediction between
-POSE_INTERP = __import__("os").environ.get("LIVE_POSE_INTERP", "0") == "1"   # poses between fits interpolated (_interpolated)
+POSE_INTERP = __import__("os").environ.get("LIVE_POSE_INTERP", "1") == "1"   # poses between fits interpolated (_interpolated); 0: extrapolated
 PIPELINE = 3             # pairs the localizer may run ahead of the ball
 BOX_GRID = 8             # px: a crop's warp is computed on this grid (the court is planes: smooth)
 NEAR = (60, 40, 20)       # pairs back: the background where keyframes don't reach
