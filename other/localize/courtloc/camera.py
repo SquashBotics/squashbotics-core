@@ -54,6 +54,31 @@ class Lens:
         ok &= (uv[:, 0] >= 0) & (uv[:, 0] <= w - 1) & (uv[:, 1] >= 0) & (uv[:, 1] <= h - 1)
         return uv, ok
 
+    def project_grad(self, Xc, n):
+        """For camera-frame points Xc (N,3) and image directions n (N,2): their pixels (N,2) and
+        the gradient (N,3) of n . pixel with respect to Xc (the lens model's exact derivative)."""
+        x, y, z = Xc[:, 0], Xc[:, 1], Xc[:, 2]
+        zs = np.where(z > 0.05, z, 1.0)
+        a, b = x / zs, y / zs
+        k1, k2, p1, p2, k3, k4, k5, k6 = self.dist
+        r2 = a * a + b * b
+        r4 = r2 * r2
+        num = 1 + k1 * r2 + k2 * r4 + k3 * r4 * r2
+        den = 1 + k4 * r2 + k5 * r4 + k6 * r4 * r2
+        rad = num / den
+        drad = ((k1 + 2 * k2 * r2 + 3 * k3 * r4) * den - num * (k4 + 2 * k5 * r2 + 3 * k6 * r4)) / (den * den)
+        xd = a * rad + 2 * p1 * a * b + p2 * (r2 + 2 * a * a)
+        yd = b * rad + p1 * (r2 + 2 * b * b) + 2 * p2 * a * b
+        K = self.K
+        uv = np.stack([K[0, 0] * xd + K[0, 2], K[1, 1] * yd + K[1, 2]], 1)
+        nu, nv = n[:, 0] * K[0, 0], n[:, 1] * K[1, 1]
+        # d(n . pixel) / d(a, b), then through a = x/z, b = y/z.
+        ga = (nu * (rad + 2 * a * a * drad + 2 * p1 * b + 6 * p2 * a)
+              + nv * (2 * a * b * drad + 2 * p1 * a + 2 * p2 * b))
+        gb = (nu * (2 * a * b * drad + 2 * p1 * a + 2 * p2 * b)
+              + nv * (rad + 2 * b * b * drad + 6 * p1 * b + 2 * p2 * a))
+        return uv, np.stack([ga / zs, gb / zs, -(ga * a + gb * b) / zs], 1)
+
 
 def rodrigues(w):
     """Rotation matrix for an axis-angle vector."""

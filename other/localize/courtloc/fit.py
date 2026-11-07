@@ -222,6 +222,22 @@ def _residuals(views, rig, R, t, obs, m):
     return np.concatenate(out) if out else np.zeros(0)
 
 
+def _residuals_jac(views, rig, R, t, obs, m):
+    """_residuals and their Jacobian (N, 6) for perturb()'s increment (rotation vector,
+    translation in camera-0 coordinates): X0 -> X0 + w x X0 + dt, so a residual with gradient
+    q0 in camera 0's frame changes by (X0 x q0) . w + q0 . dt."""
+    rs, Js = [], []
+    for i, (idx, target, normal) in obs:
+        X0 = m.P[idx] @ R.T + t
+        uv, q = views[i].lens.project_grad(X0 @ rig.R[i].T + rig.t[i], normal)
+        rs.append(np.sum((uv - target) * normal, 1))
+        q0 = q @ rig.R[i]
+        Js.append(np.concatenate([np.cross(X0, q0), q0], 1))
+    if not rs:
+        return np.zeros(0), np.zeros((0, 6))
+    return np.concatenate(rs), np.concatenate(Js)
+
+
 def _floor_terms(rig, R, t, floor):
     """Prior residuals (dimensionless, like a 1 px residual) for a robot on a flat floor: rig
     midpoint height, and camera-0 pitch and roll, against their nominal values."""
@@ -274,14 +290,9 @@ def fit_pose(views, rig, R, t, schedule=SCHEDULE, prior=None, floor=None, court=
     schedule = tuple(schedule) + (schedule[-1],) * EXTRA_ITERS
     for it, radius in enumerate(schedule):
         obs, n_samples = _observe(views, rig, R, t, radius, m, corners)
-        r = _residuals(views, rig, R, t, obs, m)
+        r, J = _residuals_jac(views, rig, R, t, obs, m)
         if len(r) < 12:
             return Fit(R, t, iters=it)
-        J = np.empty((len(r), 6))
-        for k in range(6):
-            d = np.zeros(6)
-            d[k] = eps
-            J[:, k] = (_residuals(views, rig, *perturb(R, t, d), obs, m) - r) / eps
         sigma = max(1.0, 1.4826 * np.median(np.abs(r)))
         w = _weights(r, sigma, tukey=radius <= 10)
         A = J.T @ (w[:, None] * J)
@@ -323,7 +334,7 @@ def _evaluate(views, rig, R, t, iters, m, measured=None, corners=False):
     """Final measurements at a small radius: inliers, rms, per-line support, covariance.
     measured: (obs, n_samples) already taken at radius 3 near this pose, to reuse."""
     obs, n_samples = measured or _observe(views, rig, R, t, 3, m, corners)
-    r = _residuals(views, rig, R, t, obs, m)
+    r, J = _residuals_jac(views, rig, R, t, obs, m)
     f = Fit(R, t, n_samples=n_samples, iters=iters)
     if len(r) == 0 or n_samples == 0:
         return f
@@ -337,12 +348,6 @@ def _evaluate(views, rig, R, t, iters, m, measured=None, corners=False):
     # Robust cost over *all* visible samples: a missing or far measurement costs the most.
     rho = np.minimum(r ** 2, INLIER_PX ** 2)
     f.cost = float((rho.sum() + (n_samples - len(r)) * INLIER_PX ** 2) / n_samples)
-    J = np.empty((len(r), 6))
-    eps = 1e-5
-    for k in range(6):
-        d = np.zeros(6)
-        d[k] = eps
-        J[:, k] = (_residuals(views, rig, *perturb(R, t, d), obs, m) - r) / eps
     Ji = J[inl]
     A = Ji.T @ Ji / max(f.rms_px, 0.5) ** 2
     try:
