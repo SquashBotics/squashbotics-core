@@ -58,6 +58,20 @@ class WarpBatch:
             m = m & msk[mt[:, j]]
         return x, m
 
+    def images(self, dev, refs):
+        """The crops refs name, as built: ((N, h, w) uint8, (N, h, w) bool) on dev."""
+        nw = len(self.warps)
+        parts_i, parts_m = [], []
+        if nw:
+            img, msk = self._sample(dev)
+            parts_i.append(img), parts_m.append(msk)
+        if self.direct:
+            parts_i.append(torch.from_numpy(np.stack([c for c, _ in self.direct])).to(dev))
+            parts_m.append(torch.from_numpy(np.stack([m for _, m in self.direct])).to(dev))
+        img, msk = torch.cat(parts_i), torch.cat(parts_m)
+        idx = torch.tensor([r[1] if r[0] == "w" else nw + r[1] for r in refs], device=dev)
+        return img[idx], msk[idx]
+
     def _sample(self, dev):
         h, w = self.h, self.w
         n = len(self.warps)
@@ -107,3 +121,14 @@ class WarpBatch:
         msk = F.grid_sample(src[:, 1:].float(), fine, mode="nearest", padding_mode="zeros",
                             align_corners=True)
         return img[:, 0].round().clamp_(0, 255).to(torch.uint8), msk[:, 0] > 0.5
+
+
+def valid_median(x, ok):
+    """Per-pixel median of x (n, h, w) uint8 over the n where ok (n, h, w) bool, on x's device:
+    as live._valid_median (an even count: the middle two's mean, rounded down; none: 0)."""
+    xf = x.float().masked_fill(~ok, float("inf")).sort(0).values
+    n = ok.sum(0, keepdim=True)
+    lo = xf.gather(0, ((n - 1) // 2).clamp(min=0))
+    hi = xf.gather(0, (n // 2).clamp(max=x.shape[0] - 1))
+    out = torch.where(n > 0, torch.floor((lo + hi) / 2), torch.zeros_like(lo))
+    return out[0].to(torch.uint8)

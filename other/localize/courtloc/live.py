@@ -36,7 +36,7 @@ import torch
 
 from .ball import KEY_AGES, KEY_EVERY, KEY_KEEP, MIN_KEYS, FPS, Warper, from_ball_frame, to_ball_camera
 from .calib import masks_for
-from .gpuwarp import WarpBatch
+from .gpuwarp import WarpBatch, valid_median
 from .track import Tracker
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tracking"))
@@ -171,6 +171,8 @@ class LiveRobot(LiveBall):
         return True
 
     def _build_background(self, pose, picked, near):
+        if self.gpu_warp:
+            return self._build_background_dev(pose, picked, near)
         t0 = time.perf_counter()
         full = (0, 0, self.W, self.H)
         out = {}
@@ -179,6 +181,38 @@ class LiveRobot(LiveBall):
             warp = lambda img, ps, ci=ci, cur=cur: self.bg_warpers[ci].warp_box(
                 img[f"cam{ci}"], cur, self.rig.cam(ci, *ps), full, self.vmask[ci])
             out[ci] = (self._median(warp, picked, near), cur)
+        self.timing["background"] += time.perf_counter() - t0
+        return out
+
+    def _build_background_dev(self, pose, picked, near):
+        """_build_background with the warps and the median on the network's device (gpu_warp)."""
+        t0 = time.perf_counter()
+        full = (0, 0, self.W, self.H)
+        src = picked or near
+        out = {}
+        for ci in (0, 1):
+            cur = self.rig.cam(ci, *pose)
+            bw, vm, c = self.bg_warpers[ci], self.vmask[ci], f"cam{ci}"
+            wb = WarpBatch(self.H, self.W)
+
+            def add(imgs, ps, mask=True):
+                s = bw.box_coarse(cur, self.rig.cam(ci, *ps), full)
+                m = vm if mask else None
+                return wb.add_direct(imgs[c], m) if s is None else wb.add_warp(imgs[c], m, *s)
+
+            r_src = [add(imgs, ps) for _, imgs, ps in src]
+            r_near = [add(imgs, ps, False) for _, imgs, ps in near] if picked else []
+            with self.gpu, torch.no_grad():
+                x, ok = wb.images(self.dev, r_src + r_near)
+                ns = len(r_src)
+                bg = valid_median(x[:ns], ok[:ns])
+                if r_near:
+                    # Where fewer than MIN_KEYS keyframes reach: the near past's plain median.
+                    holes = ok[:ns].sum(0) < MIN_KEYS
+                    nx = x[ns:]
+                    bg = torch.where(holes, valid_median(nx, torch.ones_like(nx, dtype=torch.bool)), bg)
+                bg = bg.cpu().numpy()
+            out[ci] = (bg, cur)
         self.timing["background"] += time.perf_counter() - t0
         return out
 
