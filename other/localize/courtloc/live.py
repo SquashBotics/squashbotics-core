@@ -416,9 +416,9 @@ def run(take, rig, nominal, crt, out, net, start, stop, players=None, corners=Tr
     # beside this loop, fed every frame; what it publishes is kept as it arrives (k, t_made: the
     # frame it reached this loop at) in live_predictions.json, scorable with predict-ball --rescore.
     pp, delivered = None, {}
-    # LIVE_WEAK_RUN=n: don't report the ball from its n-th weak sighting (value < 0.03: a peak kept only
+    # LIVE_WEAK_RUN=n (default 6; 0: off): don't report the ball from its n-th weak sighting (value < 0.03: a peak kept only
     # for lying in the ball's gate) in a row on one track; the search itself is unchanged.
-    weak_run, weak_n, weak_track, weak_hidden = int(__import__("os").environ.get("LIVE_WEAK_RUN", 0)), 0, None, 0
+    weak_run, weak_n, weak_track, weak_hidden = int(__import__("os").environ.get("LIVE_WEAK_RUN", 6)), 0, None, 0
     if __import__("os").environ.get("LIVE_PREDICT"):
         from balltrack.predict.worker import PredictorProcess
         from .predictball import params_from
