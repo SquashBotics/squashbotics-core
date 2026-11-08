@@ -18,6 +18,9 @@ SURFACES = {"floor": (2, BALL_R, -1, "floor"), "left": (0, BALL_R, -1, "side"),
             "right": (0, WIDTH - BALL_R, +1, "side"), "back": (1, BALL_R, -1, "back"),
             "front": (1, LENGTH - BALL_R, +1, "side")}
 MAX_FLOOR = 2
+_AX = np.array([a for a, _, _, _ in SURFACES.values()])
+_PL = np.array([pl for _, pl, _, _ in SURFACES.values()])
+_SG = np.array([sg for _, _, sg, _ in SURFACES.values()])
 
 
 def _rk4(p, v, h, g, k):
@@ -49,6 +52,11 @@ def propagate(p, v, t0, params, horizon=2.0, dt=0.005):
         if not live.any():
             break
         pn, vn = _rk4(p, v, STEP, g, k)
+        if not ((_SG * (pn[:, _AX] - _PL) > 0) & (_SG * vn[:, _AX] > 0))[live].any():
+            p, v = pn, vn                       # no surface reached this step (the usual case)
+            if i % every == 0:
+                X[live, i // every] = p[live]
+            continue
         for name, (axis, plane, sign, group) in SURFACES.items():
             hit = live & (sign * (pn[:, axis] - plane) > 0) & (sign * vn[:, axis] > 0)
             for r in np.nonzero(hit)[0]:
