@@ -28,6 +28,7 @@ HORIZONS = (0.1, 0.25, 0.5, 1.0)       # s ahead of the moment a prediction is m
 SINCE_WALL = (0.03, 0.05, 0.1, 0.2)    # s after the wall hit: report the prediction made by then
 MAX_DT = 0.006                         # a fitted frame this close to the target time is the truth
 LOCAL = __import__("os").environ.get("PREDICT_LOCAL", "1") == "1"   # the local restart from the newest frames (gated: within 30 cm of the newest ball, not reversing the joint fit); held out, contact p90 300/200/100 ms before: 200-300 s 43/40/42 cm (off 116/74/43), 490-560 s 16/10/6 (off 18/12/14)
+EVERY = int(__import__("os").environ.get("PREDICT_EVERY", "1"))   # >1: emulate a fit taking that many frames of compute beside the tracker (refit every N, delivered N late)
 
 
 def load_run(take, played):
@@ -198,7 +199,7 @@ def predict_ball(take, played, params_from_paths, log=print, rescore=False, para
     if rescore and pp.is_file():
         preds = load_predictions(played)
     else:
-        preds = run(tracked, times, cams, params, progress=log, local=LOCAL)
+        preds = run(tracked, times, cams, params, progress=log, local=LOCAL, every=EVERY)
         pp.write_text(json.dumps({str(k): p.to_json() for k, p in preds.items()}))
     contact, n_contacts = contact_table(preds, fitted, cams)
     rows = horizon_table(preds, fitted, times)

@@ -5,6 +5,8 @@ hit, the true first floor bounce after it, and the ball's position 200 ms after 
 It is a model-based reference, not independent ground truth, but it is far better constrained
 than any live prediction.
 """
+from dataclasses import replace
+
 import numpy as np
 
 from .engine import Frame, Predictor
@@ -22,13 +24,24 @@ def frames(tracked, times):
                         {c: s[c] for c in CAMS}, np.asarray(s["X"], float)) if s else None)
 
 
-def run(tracked, times, cams, params, progress=None, local=False):
-    """{k: Prediction made at frame k}, feeding the tracker's frames one at a time."""
-    pr, out = Predictor(cams, params, local=local), {}
+def run(tracked, times, cams, params, progress=None, local=False, every=1):
+    """{k: Prediction made at frame k}, feeding the tracker's frames one at a time. every=N:
+    emulate a fit that takes N frames of compute (run beside the tracker): refit every N
+    frames, each fit delivered N frames after its last frame (k, t_made: when delivered),
+    unless the prediction ended in between."""
+    pr, out, pending = Predictor(cams, params, local=local), {}, None
     for i, (k, f) in enumerate(frames(tracked, times)):
-        p = pr.update(k, f)
+        if pending is not None and k >= pending[0]:
+            due, q = pending
+            pending = None
+            if pr.active and pr.pred is not None and pr.pred.wall["t"] == q.wall["t"]:
+                out[k] = replace(q, k=k, t_made=float(times["mid"][k]))
+        p = pr.update(k, f, fit=every == 1 or k % every == 0)
         if p is not None and p.k == k:
-            out[k] = p
+            if every == 1:
+                out[k] = p
+            else:
+                pending = (k + every, p)
         if progress and i % 1000 == 0:
             progress(f"{i}/{tracked['k1'] - tracked['k0']} frames, {len(out)} predictions")
     return out

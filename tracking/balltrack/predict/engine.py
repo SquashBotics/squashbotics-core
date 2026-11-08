@@ -153,7 +153,8 @@ class Predictor:
         self.active, self.pred, self.miss, self.pre, self.post, self.impacts = False, None, 0, [], [], []
 
     # --- frames ---------------------------------------------------------------------------
-    def update(self, k, frame):
+    def update(self, k, frame, fit=True):
+        """fit=False: take the frame (buffers, checks) without refitting; returns the last prediction."""
         if frame is None:
             self.miss += 1
             if self.active and self.miss > MAX_MISS:
@@ -172,9 +173,9 @@ class Predictor:
                 self._reset()                                   # detected, but nothing usable came of it
             else:
                 self.post.append(frame)
-                return self._predict(frame)
+                return self._predict(frame) if fit else self.pred
         if not self.active and self._detect(frame):
-            return self._predict(frame)
+            return self._predict(frame) if fit else None
         return None
 
     def _deviates(self, frame):
