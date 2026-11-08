@@ -77,6 +77,73 @@ if _nb is not None:
         return n + 1, pn, vn
 
 
+if _nb is not None:
+    @_nb.njit(cache=True)
+    def _run(p, v, g, k, h, n, every, X, AX, PL, SG, LAW, E, EA, EB, GRIP, is_floor, max_floor):
+        """All of propagate's stepping and bounces; events as rows (row, surface, t step, X, v_in, v_out)."""
+        B = p.shape[0]
+        live = np.ones(B, np.bool_)
+        floors = np.zeros(B, np.int64)
+        cap = 64 * B + 16
+        ev_r, ev_s = np.empty(cap, np.int64), np.empty(cap, np.int64)
+        ev_t, ev = np.empty(cap), np.empty((cap, 9))
+        ne = 0
+        i = 0
+        while i < n:
+            i += 1
+            any_live = False
+            for r in range(B):
+                any_live = any_live or live[r]
+            if not any_live:
+                break
+            i, pn, vn = _until_hit(p, v, live, g, k, h, i, n, every, X, AX, PL, SG)
+            if i > n:
+                break
+            for j in range(AX.shape[0]):
+                axis, plane, sign = AX[j], PL[j], SG[j]
+                for r in range(B):
+                    if not (live[r] and sign * (pn[r, axis] - plane) > 0 and sign * vn[r, axis] > 0):
+                        continue
+                    f = (plane - p[r, axis]) / (pn[r, axis] - p[r, axis])
+                    xh = p[r] + f * (pn[r] - p[r])
+                    vh = v[r] + f * (vn[r] - v[r])
+                    xh[axis] = plane
+                    if LAW[j]:
+                        sp = np.sqrt(vh[0] * vh[0] + vh[1] * vh[1] + vh[2] * vh[2])
+                        e = min(max(EA[j] * max(sp, 1.0) ** -EB[j], 0.05), 0.95)
+                    else:
+                        e = E[j]
+                    vo = vh * GRIP[j]
+                    vo[axis] = -e * vh[axis]
+                    pn[r] = xh + vo * (1 - f) * h
+                    vn[r] = vo
+                    if ne < cap:
+                        ev_r[ne], ev_s[ne], ev_t[ne] = r, j, i - 1 + f
+                        ev[ne, :3], ev[ne, 3:6], ev[ne, 6:] = xh, vh, vo
+                        ne += 1
+                    if is_floor[j]:
+                        floors[r] += 1
+            p[:] = pn
+            v[:] = vn
+            if i % every == 0:
+                for r in range(B):
+                    if live[r]:
+                        X[r, i // every] = p[r]
+            for r in range(B):
+                live[r] = live[r] and floors[r] < max_floor
+        return ev_r[:ne], ev_s[:ne], ev_t[:ne], ev[:ne]
+
+
+def _law_arrays(params):
+    names = list(SURFACES)
+    law = np.array(["e_a" in params[SURFACES[s][3]] for s in names])
+    e = np.array([float(params[SURFACES[s][3]].get("e", 0.0)) for s in names])
+    ea = np.array([float(params[SURFACES[s][3]].get("e_a", 0.0)) for s in names])
+    eb = np.array([float(params[SURFACES[s][3]].get("e_b", 0.0)) for s in names])
+    grip = np.array([float(params[SURFACES[s][3]]["grip"]) for s in names])
+    return law, e, ea, eb, grip, np.array([s == "floor" for s in names])
+
+
 def propagate(p, v, t0, params, horizon=2.0, dt=0.005):
     """{"t": (N,) absolute times, "X": (B, N, 3) (NaN once a row has stopped), "events": per row
     [{surface, t, X, v_in, v_out}]}."""
@@ -91,6 +158,12 @@ def propagate(p, v, t0, params, horizon=2.0, dt=0.005):
     events = [[] for _ in range(B)]
     floors = np.zeros(B, int)
     live = np.ones(B, bool)
+    if _nb is not None:                         # compiled, bounces included
+        rr, ss, tt, ee = _run(p, v, float(g), float(k), STEP, n, every, X, _AX, _PL, _SG, *_law_arrays(params), MAX_FLOOR)
+        names = list(SURFACES)
+        for r, j, ti, e in zip(rr.tolist(), ss.tolist(), tt.tolist(), ee.tolist()):
+            events[r].append({"surface": names[j], "t": float(t0 + ti * STEP), "X": e[:3], "v_in": e[3:6], "v_out": e[6:]})
+        return {"t": ts, "X": X, "events": events}
     i = 0
     while i < n:
         i += 1

@@ -124,11 +124,49 @@ def _grid(p0, v0, lo, hi, g, k, dt):
     return np.concatenate(grids), np.concatenate(Ps), np.concatenate(Vs)
 
 
+if _nb is not None:
+    @_nb.njit(cache=True)
+    def _hermite_each(grid, P, V, ts, g, k):
+        """simulate_each's read-out: row b of the grid states at its own times ts[b]."""
+        B, N = ts.shape
+        M = grid.shape[0]
+        pos, vel = np.empty((B, N, 3)), np.empty((B, N, 3))
+        a0, a1 = np.empty(3), np.empty(3)
+        for b in range(B):
+            for j in range(N):
+                t = ts[b, j]
+                i = np.searchsorted(grid, t, side="right") - 1
+                i = min(max(i, 0), M - 2)
+                h = grid[i + 1] - grid[i]
+                s = (t - grid[i]) / h
+                w0, w1 = V[i, b], V[i + 1, b]
+                n0 = np.sqrt(w0[0] * w0[0] + w0[1] * w0[1] + w0[2] * w0[2])
+                n1 = np.sqrt(w1[0] * w1[0] + w1[1] * w1[1] + w1[2] * w1[2])
+                for d in range(3):
+                    a0[d] = -k[b] * n0 * w0[d]
+                    a1[d] = -k[b] * n1 * w1[d]
+                a0[2] -= g[b]
+                a1[2] -= g[b]
+                h00, h10 = 2 * s**3 - 3 * s**2 + 1, s**3 - 2 * s**2 + s
+                h01, h11 = -2 * s**3 + 3 * s**2, s**3 - s**2
+                for d in range(3):
+                    pos[b, j, d] = h00 * P[i, b, d] + h10 * h * w0[d] + h01 * P[i + 1, b, d] + h11 * h * w1[d]
+                    vel[b, j, d] = h00 * w0[d] + h10 * h * a0[d] + h01 * w1[d] + h11 * h * a1[d]
+        return pos, vel
+
+
 def simulate_each(p0, v0, ts, g=G, k=K_DRAG, dt=DT):
     """Like simulate, but row b of the batch (B, 3) is read at its own times ts[b] (B, N).
     g and k may be scalars or per-row arrays (B,)."""
     p0, v0, ts = np.asarray(p0, float), np.asarray(v0, float), np.asarray(ts, float)
     B = len(p0)
+    if _nb is not None:
+        gg = np.ascontiguousarray(np.broadcast_to(np.asarray(g, float), (B,)))
+        kk = np.ascontiguousarray(np.broadcast_to(np.asarray(k, float), (B,)))
+        lo, hi = min(0.0, float(ts.min(initial=0.0))), max(0.0, float(ts.max(initial=0.0)))
+        grid, P, V = _grid(p0, v0, lo, hi, gg[:, None], kk[:, None], dt)
+        return _hermite_each(np.ascontiguousarray(grid), np.ascontiguousarray(P), np.ascontiguousarray(V),
+                             np.ascontiguousarray(ts.reshape(B, -1)), gg, kk)
     g = np.broadcast_to(np.asarray(g, float), (B,))[:, None]
     k = np.broadcast_to(np.asarray(k, float), (B,))[:, None]
     lo, hi = min(0.0, float(ts.min(initial=0.0))), max(0.0, float(ts.max(initial=0.0)))
