@@ -50,6 +50,8 @@ MAX_WAIT = 15         # fits tried after a detection without any usable predicti
 N_DRAWS = 64
 FIT_TOL = float(__import__("os").environ.get("PREDICT_FIT_TOL", 1e-6))   # relative cost change to stop the per-frame fit (1e-10: 1.5x the time, same paths; iteration caps of 2-4 break paths)
 FIT_ITER = int(__import__("os").environ.get("PREDICT_FIT_ITER", 100))
+FIT_ITER_EARLY = int(__import__("os").environ.get("PREDICT_FIT_ITER_EARLY", 8))   # in the first EARLY_POST frames after the wall the fit is ill-posed (depth along the line of sight): left to run (~24 iterations, up to 78) it often runs off and is rejected
+EARLY_POST = 10
 HORIZON = 2.0         # s of path from the wall
 PRIOR_N = tuple(float(x) for x in __import__("os").environ.get("PREDICT_PRIOR_N", "0.08,0.3").split(","))   # prior spread of the rebound into the wall: 8% of the speed in + 0.3 m/s (measured: ~7% robust)
 PRIOR_T = tuple(float(x) for x in __import__("os").environ.get("PREDICT_PRIOR_T", "0.15,0.5").split(","))   # ...and along it: 15% + 0.5 m/s (measured grip: ~5% robust, 9% sd)
@@ -267,7 +269,7 @@ class Predictor:
                 r[:, :npx] /= PX_SIGMA                    # (the plane terms after them stay exact)
                 return np.hstack([r, self._bounce_prior(X, model)])
             res = solve(fun, model.x0, f_scale=1.0, n_exact=model.n_exact + 3 * len(self.impacts),
-                        tol=FIT_TOL, max_iter=FIT_ITER)
+                        tol=FIT_TOL, max_iter=FIT_ITER_EARLY if len(self.post) < EARLY_POST else FIT_ITER)
             if not res.ok:
                 return self.pred
             taus = model.unpack(res.x[None])[2][0]
