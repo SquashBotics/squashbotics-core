@@ -19,7 +19,8 @@ def frames(tracked, times):
     for k in range(tracked["k0"], tracked["k1"]):
         s = tracked["stereo"].get(str(k))
         yield k, (Frame(k, float(times["mid"][k]), {c: float(times[c][k]) for c in CAMS},
-                        {c: s[c] for c in CAMS}, np.asarray(s["X"], float)) if s else None)
+                        {c: s[c] for c in CAMS}, np.asarray(s["X"], float),
+                        float(s.get("value", 1.0))) if s else None)
 
 
 def run(tracked, times, cams, params, progress=None, local=False):

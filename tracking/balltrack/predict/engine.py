@@ -58,6 +58,7 @@ GROUP = {"front": "front", "left": "side", "right": "side", "back": "back", "flo
 LOCAL_S = 0.15          # s of the newest tracked frames for the local restart (mid-flight)...
 LOCAL_MIN = 8           # ...at least this many, all after the last impact
 LOCAL_GATE = 0.30       # m: a restart further than this from the newest measured ball is a bad arc (stray frames)
+LOCAL_VALUE = 0.1       # only frames detected at least this strongly (median ~0.4) feed the restart
 WALL_EARLY_S = 2 / 114  # the arc may say the wall is still this far ahead...
 WALL_LATE_S = 8 / 114   # ...or already this long ago (depth, so timing, is noisy at the wall)
 
@@ -88,6 +89,7 @@ class Frame:
     t_cam: dict               # cam -> that camera's capture time
     uv: dict                  # cam -> (u, v) px
     X: np.ndarray             # triangulated point
+    value: float = 1.0        # the tracker's detection value (weak gated peaks: racket rim, hand)
 
 
 @dataclass
@@ -288,8 +290,8 @@ class Predictor:
         """p restarted at frame from a gravity arc through the newest frames since the last
         impact (seen or passed), if there are LOCAL_MIN of them in the last LOCAL_S."""
         last = max([p.wall["t"]] + [e["t"] for e in p.events if e["t"] <= frame.t])
-        fs = [f for f in self.buf if f.t > last + 0.01 and f.t >= frame.t - LOCAL_S]
-        if len(fs) < LOCAL_MIN:
+        fs = [f for f in self.buf if f.t > last + 0.01 and f.t >= frame.t - LOCAL_S and f.value >= LOCAL_VALUE]
+        if len(fs) < LOCAL_MIN or frame.value < LOCAL_VALUE:
             return p
         t = np.array([f.t for f in fs])
         X = np.array([f.X for f in fs])
