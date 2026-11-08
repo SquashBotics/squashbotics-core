@@ -249,11 +249,14 @@ A fit up to ~8 frames (~70 ms) late costs no measurable accuracy at the racket c
 
 | | 300 ms before | 200 ms | 100 ms |
 |---|---|---|---|
-| 200-300 s, fit every frame | 43 cm | 40 cm | 42 cm |
-| 200-300 s, real-time replay (fits ~4 frames late) | 44-47 cm | 20-50 cm | 12-41 cm |
-| 490-560 s, live run with `LIVE_PREDICT` | 19 cm | 13 cm | 4 cm |
+| 200-300 s, fit every frame | 23 cm | 17 cm | 27 cm |
+| 200-300 s, real-time replay (fits ~4-5 frames late; two runs) | 26-30 cm | 32-34 cm | 16-17 cm |
+| 490-560 s, live run with `LIVE_PREDICT` (before the early cap) | 19 cm | 13 cm | 4 cm |
 
-(p90 over ~23 shots is the 2nd-3rd worst shot: identical replays move it by +-20 cm.)
+(p90 over ~23 shots is the 2nd-3rd worst shot: identical replays move it by +-20 cm.) In the
+first 10 frames after the wall the fit is ill-posed and is capped at 8 iterations
+(`PREDICT_FIT_ITER_EARLY`): left to run it took ~24 and often ran off to a solution the checks
+reject, so no prediction; with the cap the replay predicts 82-85 of the 85 shots (was 62-67).
 
 The live output also drops the ball from the 6th weak sighting in a row on one track (value
 < 0.03, a peak kept only for lying in the ball's gate: mostly the racket rim or a hand;
