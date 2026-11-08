@@ -42,3 +42,19 @@ def test_the_process_publishes_the_landing():
     assert late
     assert np.linalg.norm(np.array(late[-1]["landing"]["X"]) - X_floor) < 0.15
     assert pp.report()["fits"] == len(got)
+
+
+def test_a_bad_frame_is_reported_and_the_process_carries_on():
+    cams = real_cams()
+    r = make_rally(cams)
+    pp = PredictorProcess({c: (cams[c].K, cams[c].dist) for c in cams}, cams["cam0"].size, PARAMS, local=False)
+    msgs = list(_msgs(cams, r))
+    k, ball, poses, t, t_cam = msgs[5]
+    pp.send(k, {"cam0": ball["cam0"], "X": ball["X"]}, poses, t, t_cam)     # no cam1: raises in the worker
+    time.sleep(0.05)
+    for m in msgs[6:]:
+        pp.send(*m)
+        time.sleep(1 / 114)
+    got = pp.poll() + pp.close(timeout=120)
+    assert pp.report()["errors"] == 1
+    assert any(d["landing"] is not None for _, d in got)

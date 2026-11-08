@@ -37,11 +37,16 @@ def _worker(lenses, size, params, local, inq, outq):
             for i, (k, ball, poses, t, t_cam) in enumerate(msgs):
                 for c, (rv, tv) in poses.items():
                     cams.set(k, c, rv, tv)
-                f = None if ball is None else Frame(k, t, t_cam, {c: ball[c] for c in ("cam0", "cam1")},
-                                                    np.asarray(ball["X"], float))
                 last = i == len(msgs) - 1
                 t0 = time.perf_counter()
-                p = pr.update(k, f, fit=last)
+                try:
+                    f = None if ball is None else Frame(k, t, t_cam, {c: ball[c] for c in ("cam0", "cam1")},
+                                                        np.asarray(ball["X"], float))
+                    p = pr.update(k, f, fit=last)
+                except Exception:               # one bad frame must not end the predictor: drop this shot
+                    outq.put(("warn", k, traceback.format_exc()))
+                    pr._reset()
+                    continue
                 if last and p is not None and p.k == k:
                     outq.put(("pred", k, p.to_json(), time.perf_counter() - t0, len(msgs)))
             if stop:
@@ -58,7 +63,7 @@ class PredictorProcess:
         self.inq, self.outq = ctx.Queue(), ctx.Queue()
         self.proc = ctx.Process(target=_worker, args=(lenses, size, params, local, self.inq, self.outq), daemon=True)
         self.proc.start()
-        self.fit_s, self.batch = [], []
+        self.fit_s, self.batch, self.warnings = [], [], []
         m = self.outq.get(timeout=300)                 # imports and the compiled code: seconds, once
         if m[0] == "error":
             raise RuntimeError("the predictor process failed:\n" + m[1])
@@ -77,6 +82,8 @@ class PredictorProcess:
                 return out
             if m[0] == "error":
                 raise RuntimeError("the predictor process failed:\n" + m[1])
+            if m[0] == "warn":
+                self.warnings.append((m[1], m[2]))
             if m[0] == "pred":
                 out.append((m[1], m[2]))
                 self.fit_s.append(m[3])
@@ -95,6 +102,8 @@ class PredictorProcess:
                 break
             if m[0] == "error":
                 raise RuntimeError("the predictor process failed:\n" + m[1])
+            if m[0] == "warn":
+                self.warnings.append((m[1], m[2]))
             if m[0] == "pred":
                 out.append((m[1], m[2]))
                 self.fit_s.append(m[3])
@@ -105,6 +114,7 @@ class PredictorProcess:
     def report(self):
         f, b = np.array(self.fit_s) * 1000, np.array(self.batch)
         if not len(f):
-            return {"fits": 0}
+            return {"fits": 0, "errors": len(self.warnings)}
         return {"fits": len(f), "fit_ms_mean": round(float(f.mean()), 1), "fit_ms_p90": round(float(np.percentile(f, 90)), 1),
-                "frames_per_fit_mean": round(float(b.mean()), 2), "frames_per_fit_max": int(b.max())}
+                "frames_per_fit_mean": round(float(b.mean()), 2), "frames_per_fit_max": int(b.max()),
+                "errors": len(self.warnings), "first_error": self.warnings[0][1].splitlines()[-1] if self.warnings else None}
