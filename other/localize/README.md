@@ -254,7 +254,7 @@ A fit up to ~8 frames (~70 ms) late costs no measurable accuracy at the racket c
 | 490-560 s, live run with `LIVE_PREDICT` (before the early cap) | 19 cm | 13 cm | 4 cm |
 
 (p90 over ~23 shots is the 2nd-3rd worst shot: identical replays move it by +-20 cm.) In the
-first 10 frames after the wall the fit is ill-posed and is capped at 8 iterations
+first 20 frames after the wall the fit is ill-posed and is capped at 8 iterations
 (`PREDICT_FIT_ITER_EARLY`): left to run it took ~24 and often ran off to a solution the checks
 reject, so no prediction; with the cap the replay predicts 82-85 of the 85 shots (was 62-67).
 
