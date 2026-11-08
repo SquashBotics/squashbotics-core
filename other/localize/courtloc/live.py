@@ -419,6 +419,7 @@ def run(take, rig, nominal, crt, out, net, start, stop, players=None, corners=Tr
     # LIVE_WEAK_RUN=n (default 6; 0: off): don't report the ball from its n-th weak sighting (value < 0.03: a peak kept only
     # for lying in the ball's gate) in a row on one track; the search itself is unchanged.
     weak_run, weak_n, weak_track, weak_hidden = int(__import__("os").environ.get("LIVE_WEAK_RUN", 6)), 0, None, 0
+    weak_value = float(__import__("os").environ.get("LIVE_WEAK_VALUE", 0.03))
     if __import__("os").environ.get("LIVE_PREDICT"):
         from balltrack.predict.worker import PredictorProcess
         from .predictball import params_from
@@ -511,7 +512,7 @@ def run(take, rig, nominal, crt, out, net, start, stop, players=None, corners=Tr
         if kc is not None and p is not None:
             peaks[str(k)] = {c: [[float(v) for v in q[:3]] for q in kc[c]] for c in ("cam0", "cam1")}
         if weak_run and ball is not None:
-            weak = ball["value"] < 0.03
+            weak = ball["value"] < weak_value
             weak_n = (weak_n + 1 if ball["track"] == weak_track else 1) if weak else 0
             weak_track = ball["track"]
             if weak_n >= weak_run:
