@@ -244,7 +244,7 @@ class Predictor:
     def _predict(self, frame):
         nxt = self._seen_bounce(frame)
         if nxt is not None:
-            if len(self.impacts) > MAX_BOUNCES:
+            if len(self.impacts) > MAX_BOUNCES or nxt["surface"] == "front":   # (front again: a new shot)
                 self.pred = Prediction(**{**self.pred.__dict__, "k": frame.k, "t_made": frame.t, "held": True})
                 return self.pred
             self.impacts.append((nxt["surface"], nxt["t"], nxt["v_out"]))
@@ -261,7 +261,14 @@ class Predictor:
             res = solve(fun, model.x0, f_scale=1.0, n_exact=model.n_exact + 3 * len(self.impacts))
             if not res.ok:
                 return self.pred
-            X = np.vstack([res.x, self._draws(res)])
+            taus = model.unpack(res.x[None])[2][0]
+            if not np.isfinite(taus).all() or (taus > frame.t + BOUNCE_SEEN_S).any():
+                return self.pred                # a seen bounce can't be in the future: the fit ran off
+            D = self._draws(res)
+            if len(D):
+                td = model.unpack(D)[2]
+                D = D[np.isfinite(td).all(axis=1) & (td <= frame.t + BOUNCE_SEEN_S + 0.05).all(axis=1)]
+            X = np.vstack([res.x, D])
             st, _, _ = model.starts(X)
         if not all(np.isfinite(st[j][1][0]).all() and np.isfinite(st[j][2][0]).all() for j in range(len(st))):
             return self.pred
