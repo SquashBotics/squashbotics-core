@@ -250,7 +250,8 @@ A fit up to ~8 frames (~70 ms) late costs no measurable accuracy at the racket c
 | | 300 ms before | 200 ms | 100 ms |
 |---|---|---|---|
 | 200-300 s, fit every frame | 23 cm | 17 cm | 27 cm |
-| 200-300 s, real-time replay (fits ~2.7 frames late; two runs) | 22-27 cm | 42-51 cm | 13-38 cm |
+| 200-300 s, real-time replay (fits ~2.1 frames late; two runs) | 22-27 cm | 38-40 cm | 14-20 cm |
+| ...and 500 ms before (median / p90) | 36-46 / 57-81 cm (fit every frame: 18 / 50 cm) | | |
 | 490-560 s, live run with `LIVE_PREDICT` (before the early cap) | 19 cm | 13 cm | 4 cm |
 
 (p90 over ~23 shots is the 2nd-3rd worst shot: identical replays move it by +-20 cm.) In the
