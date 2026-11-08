@@ -46,7 +46,7 @@ DEVIATE_PX = 30.0     # observed vs predicted, px, in either camera (a different
 DEVIATE_HELD_PX = 60.0  # the same once the prediction is held past a predicted bounce
 CHECK_FROM = 3        # frames after the wall before disagreement can end a prediction
 MIN_POST = 2          # frames after the fitted wall moment before a prediction is published
-MAX_WAIT = 15         # frames after a detection without any usable prediction: give up
+MAX_WAIT = 15         # fits tried after a detection without any usable prediction: give up (or 3x this many frames)
 N_DRAWS = 64
 FIT_TOL = float(__import__("os").environ.get("PREDICT_FIT_TOL", 1e-6))   # relative cost change to stop the per-frame fit (1e-10: 1.5x the time, same paths; iteration caps of 2-4 break paths)
 FIT_ITER = int(__import__("os").environ.get("PREDICT_FIT_ITER", 100))
@@ -151,6 +151,7 @@ class Predictor:
         if getattr(self, "active", False) and (self.pred is None or self.pred.n_post < CHECK_FROM + 2):
             self.last_wall = -np.inf            # died at once: that wall hit may be detected again
         self.active, self.pred, self.miss, self.pre, self.post, self.impacts = False, None, 0, [], [], []
+        self.tries = 0                          # fits tried since the detection (fit=False frames: none)
 
     # --- frames ---------------------------------------------------------------------------
     def update(self, k, frame, fit=True):
@@ -169,11 +170,14 @@ class Predictor:
                 self._reset()                                   # its path is over
             elif self.pred is not None and frame.t > self.pred.wall["t"] + HORIZON:
                 self._reset()                                   # past the horizon (a rolling ball must not keep it alive)
-            elif self.pred is None and len(self.post) >= MAX_WAIT:
+            elif self.pred is None and (self.tries >= MAX_WAIT or len(self.post) >= 3 * MAX_WAIT):
                 self._reset()                                   # detected, but nothing usable came of it
             else:
                 self.post.append(frame)
-                return self._predict(frame) if fit else self.pred
+                if not fit:
+                    return self.pred
+                self.tries += 1                                 # (fitting every frame: = len(post))
+                return self._predict(frame)
         if not self.active and self._detect(frame):
             return self._predict(frame) if fit else None
         return None
