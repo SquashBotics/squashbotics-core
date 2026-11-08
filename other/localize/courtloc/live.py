@@ -416,6 +416,9 @@ def run(take, rig, nominal, crt, out, net, start, stop, players=None, corners=Tr
     # beside this loop, fed every frame; what it publishes is kept as it arrives (k, t_made: the
     # frame it reached this loop at) in live_predictions.json, scorable with predict-ball --rescore.
     pp, delivered = None, {}
+    # LIVE_WEAK_RUN=n: don't report the ball from its n-th weak sighting (value < 0.03: a peak kept only
+    # for lying in the ball's gate) in a row on one track; the search itself is unchanged.
+    weak_run, weak_n, weak_track, weak_hidden = int(__import__("os").environ.get("LIVE_WEAK_RUN", 0)), 0, None, 0
     if __import__("os").environ.get("LIVE_PREDICT"):
         from balltrack.predict.worker import PredictorProcess
         from .predictball import params_from
@@ -507,6 +510,12 @@ def run(take, rig, nominal, crt, out, net, start, stop, players=None, corners=Tr
         kc = live.cands_by_k.pop(k, None)
         if kc is not None and p is not None:
             peaks[str(k)] = {c: [[float(v) for v in q[:3]] for q in kc[c]] for c in ("cam0", "cam1")}
+        if weak_run and ball is not None:
+            weak = ball["value"] < 0.03
+            weak_n = (weak_n + 1 if ball["track"] == weak_track else 1) if weak else 0
+            weak_track = ball["track"]
+            if weak_n >= weak_run:
+                ball, weak_hidden = None, weak_hidden + 1
         row = {"pair": k, "t": f"{take.pair_time(k):.4f}", "seen": int(ball is not None)}
         if ball is not None:
             seen += 1
@@ -554,6 +563,8 @@ def run(take, rig, nominal, crt, out, net, start, stop, players=None, corners=Tr
     rep["batch"] = batch
     rep["pose_fits_per_frame"] = round(n_fit / n, 3)
     rep["ball_seen"] = seen
+    if weak_run:
+        rep["weak_run_hidden"] = weak_hidden
     if pp is not None:
         rep["predictor"] = {**pp.report(), "delivered": len(delivered)}
     rep["wall_s"] = round(time.perf_counter() - t_wall, 1)
