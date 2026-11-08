@@ -299,6 +299,11 @@ class Predictor:
         pn, vn = p0 + v0 * tau + 0.5 * a * tau ** 2, v0 + a * tau
         if not np.isfinite(pn).all() or np.linalg.norm(pn - np.asarray(frame.X, float)) > LOCAL_GATE:
             return p                            # the arc misses the ball it was fitted to: keep the joint fit
+        ts, Xs = p.path["t"], p.path["X"]
+        i = int(np.searchsorted(ts, frame.t))
+        if 0 < i < len(ts) and np.isfinite(Xs[i - 1:i + 1]).all() and ts[i] > ts[i - 1]:
+            if vn @ ((Xs[i] - Xs[i - 1]) / (ts[i] - ts[i - 1])) < 0:
+                return p                        # reversed with no impact: stray frames (racket, player), keep the joint fit
         end = p.path["t"][np.isfinite(p.path["X"][:, 0])][-1]
         if end <= frame.t:
             return p                            # its path is over: don't extend it past HORIZON
