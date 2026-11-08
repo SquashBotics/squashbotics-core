@@ -124,14 +124,24 @@ class _Chain:
         return p0, v0, taus, vouts, g, kd
 
     def starts(self, X):
-        """Per flight: (start time (B,), start position (B, 3), start velocity (B, 3))."""
+        """Per flight: (start time (B,), start position (B, 3), start velocity (B, 3)). The
+        velocities into each impact are kept in self.v_in for the same X (see incoming)."""
+        if getattr(self, "_starts_X", None) is X:
+            return self._starts
         p0, v0, taus, vouts, g, kd = self.unpack(X)
-        out = [(np.full(len(X), self.T0), p0, v0)]
+        out, v_in = [(np.full(len(X), self.T0), p0, v0)], []
         for j in range(taus.shape[1]):
             t, p, v = out[-1]
-            pj = simulate_each(p, v, (taus[:, j] - t)[:, None], g, kd)[0][:, 0]
-            out.append((taus[:, j], pj, vouts[:, j]))
+            pj, vj = simulate_each(p, v, (taus[:, j] - t)[:, None], g, kd)
+            out.append((taus[:, j], pj[:, 0], vouts[:, j]))
+            v_in.append(vj[:, 0])
+        self._starts_X, self._starts, self._v_in = X, (out, g, kd), v_in
         return out, g, kd
+
+    def incoming(self, X):
+        """Per impact: the velocity (B, 3) into it."""
+        self.starts(X)
+        return self._v_in
 
     def positions(self, X):
         st, g, kd = self.starts(X)

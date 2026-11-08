@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from ..court import LENGTH, WIDTH
-from ..physics.flight import BALL_R, simulate, simulate_each
+from ..physics.flight import BALL_R, simulate
 from ..physics.impacts import PLANES
 from ..physics.lsq import solve
 from ..physics.fit import _cams_at
@@ -342,12 +342,11 @@ class Predictor:
     def _bounce_prior(self, X, model):
         """(B, 3 per impact) residuals: each outgoing velocity against its surface's bounce model
         applied to the incoming velocity: restitution into the surface, grip along it."""
-        st, g, kd = model.starts(X)
+        st, _, _ = model.starts(X)
+        vins = model.incoming(X)
         out = []
         for j, (surface, _, _) in enumerate(self.impacts):
-            t, p, v = st[j]
-            tau, v_out = st[j + 1][0], st[j + 1][2]
-            v_in = simulate_each(p, v, (tau - t)[:, None], g, kd)[1][:, 0]
+            v_out, v_in = st[j + 1][2], vins[j]
             b, axis = self.params[GROUP[surface]], PLANES[surface][0]
             expect = v_in * b["grip"]
             expect[:, axis] = -restitution(b, np.linalg.norm(v_in, axis=1)) * v_in[:, axis]
