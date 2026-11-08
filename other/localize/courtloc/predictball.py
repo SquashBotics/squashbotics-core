@@ -27,7 +27,7 @@ BEFORE_CONTACT = (1.0, 0.75, 0.5, 0.3, 0.2, 0.1)   # s before the player's racke
 HORIZONS = (0.1, 0.25, 0.5, 1.0)       # s ahead of the moment a prediction is made
 SINCE_WALL = (0.03, 0.05, 0.1, 0.2)    # s after the wall hit: report the prediction made by then
 MAX_DT = 0.006                         # a fitted frame this close to the target time is the truth
-LOCAL = __import__("os").environ.get("PREDICT_LOCAL", "1") == "1"   # the local restart from the newest frames (a moving robot); 0: the joint fit only
+LOCAL = __import__("os").environ.get("PREDICT_LOCAL", "0") == "1"   # 1: the local restart from the newest frames; off: with the current poses the joint fit wins (held-out 490-560 s, p90 at the racket contact 200-300 ms before: 172-178 -> 12-18 cm)
 
 
 def load_run(take, played):
