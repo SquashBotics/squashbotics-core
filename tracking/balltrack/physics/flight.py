@@ -160,18 +160,46 @@ if _nb is not None:
         return pos, vel
 
 
+if _nb is not None:
+    @_nb.njit(cache=True)
+    def _each(p0, v0, ts, g, k, dt):
+        """simulate_each in one call: _grid's grid and states (same steps), then the read-out."""
+        lo, hi = 0.0, 0.0
+        for b in range(ts.shape[0]):
+            for j in range(ts.shape[1]):
+                lo, hi = min(lo, ts[b, j]), max(hi, ts[b, j])
+        B = p0.shape[0]
+        T = hi if hi > 0 else dt
+        nf = max(1, int(np.ceil(abs(T) / dt)))
+        Pf, Vf = _rk4_rows(p0, v0, g, k, nf, T / nf)
+        gf = np.arange(nf + 1) * (T / nf)
+        gf[-1] = T
+        if lo < 0:
+            nb = max(1, int(np.ceil(abs(lo) / dt)))
+            Pb, Vb = _rk4_rows(p0, v0, g, k, nb, lo / nb)
+            gb = np.arange(nb + 1) * (lo / nb)
+            gb[-1] = lo
+            M = nb + nf + 1
+            grid, P, V = np.empty(M), np.empty((M, B, 3)), np.empty((M, B, 3))
+            for i in range(nb):                       # backwards part, ascending, without its t = 0
+                grid[i], P[i], V[i] = gb[nb - i], Pb[nb - i], Vb[nb - i]
+            grid[nb:], P[nb:], V[nb:] = gf, Pf, Vf
+        else:
+            grid, P, V = gf, Pf, Vf
+        return _hermite_each(grid, P, V, ts, g, k)
+
+
 def simulate_each(p0, v0, ts, g=G, k=K_DRAG, dt=DT):
     """Like simulate, but row b of the batch (B, 3) is read at its own times ts[b] (B, N).
     g and k may be scalars or per-row arrays (B,)."""
     p0, v0, ts = np.asarray(p0, float), np.asarray(v0, float), np.asarray(ts, float)
     B = len(p0)
     if _nb is not None:
-        gg = np.ascontiguousarray(np.broadcast_to(np.asarray(g, float), (B,)))
-        kk = np.ascontiguousarray(np.broadcast_to(np.asarray(k, float), (B,)))
-        lo, hi = min(0.0, float(ts.min(initial=0.0))), max(0.0, float(ts.max(initial=0.0)))
-        grid, P, V = _grid(p0, v0, lo, hi, gg[:, None], kk[:, None], dt)
-        return _hermite_each(np.ascontiguousarray(grid), np.ascontiguousarray(P), np.ascontiguousarray(V),
-                             np.ascontiguousarray(ts.reshape(B, -1)), gg, kk)
+        g, k = np.asarray(g, float), np.asarray(k, float)
+        gg = g if g.shape == (B,) else np.broadcast_to(g, (B,))
+        kk = k if k.shape == (B,) else np.broadcast_to(k, (B,))
+        return _each(np.ascontiguousarray(p0), np.ascontiguousarray(v0), np.ascontiguousarray(ts.reshape(B, -1)),
+                     np.ascontiguousarray(gg), np.ascontiguousarray(kk), float(dt))
     g = np.broadcast_to(np.asarray(g, float), (B,))[:, None]
     k = np.broadcast_to(np.asarray(k, float), (B,))[:, None]
     lo, hi = min(0.0, float(ts.min(initial=0.0))), max(0.0, float(ts.max(initial=0.0)))
