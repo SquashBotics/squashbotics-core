@@ -412,6 +412,17 @@ def run(take, rig, nominal, crt, out, net, start, stop, players=None, corners=Tr
     tv = {c: np.full((n_pairs, 3), np.nan) for c in (0, 1)}
     tracked, poses, peaks = {}, {}, {}
     seen, t_all = 0, 0.0
+    # LIVE_PREDICT=<fitted.json of other runs, comma-separated>: the predictor in its own process
+    # beside this loop, fed every frame; what it publishes is kept as it arrives (k, t_made: the
+    # frame it reached this loop at) in live_predictions.json, scorable with predict-ball --rescore.
+    pp, delivered = None, {}
+    if __import__("os").environ.get("LIVE_PREDICT"):
+        from balltrack.predict.worker import PredictorProcess
+        from .predictball import params_from
+        paths = __import__("os").environ["LIVE_PREDICT"].split(",")
+        g = float(np.mean([json.loads(Path(q).read_text())["params"]["g"] for q in paths]))
+        pp = PredictorProcess({f"cam{c}": (take.lens(c).K, take.lens(c).dist) for c in (0, 1)},
+                              tuple(take.lens(0).size), params_from(paths, g))
     fh = open(out / "ball.csv", "w", newline="")
     w = csv.DictWriter(fh, ["pair", "t", "seen", "x", "y", "z", "u0", "v0", "u1", "v1", "track", "value"])
     w.writeheader()
@@ -507,6 +518,12 @@ def run(take, rig, nominal, crt, out, net, start, stop, players=None, corners=Tr
         else:
             tracked[k] = None
         w.writerow(row)
+        if pp is not None:
+            ok = p is not None
+            pp.send(k, tracked[k], {f"cam{c}": (rv[c][k] if ok else None, tv[c][k] if ok else None) for c in (0, 1)},
+                    take.pair_time(k), {f"cam{c}": take.times[c][take.pairs[k, c]] / 1e9 for c in (0, 1)})
+            for k_made, d in pp.poll():
+                delivered[k] = {**d, "k": k, "t_made": take.pair_time(k), "made_at": k_made}
         if (i + 1) % 300 == 0:
             r = live.report()
             pose_txt = "pose in its own process" if proc is not None else \
@@ -514,6 +531,9 @@ def run(take, rig, nominal, crt, out, net, start, stop, players=None, corners=Tr
             log(f"pair {pair}: ball seen {seen}, {1000 * t_all / (i + 1):.1f} ms/frame ball, {pose_txt}, "
                 f"{r['pixels_vs_whole_frames']:.0%} of the pixels")
     fh.close()
+    if pp is not None:
+        pp.close()                              # (fits still running at the end arrive too late to use)
+        (out / "live_predictions.json").write_text(json.dumps({str(k): v for k, v in delivered.items()}))
     if live.pool is not None:
         live.pool.shutdown(wait=True)
     rep = live.report()
@@ -534,6 +554,8 @@ def run(take, rig, nominal, crt, out, net, start, stop, players=None, corners=Tr
     rep["batch"] = batch
     rep["pose_fits_per_frame"] = round(n_fit / n, 3)
     rep["ball_seen"] = seen
+    if pp is not None:
+        rep["predictor"] = {**pp.report(), "delivered": len(delivered)}
     rep["wall_s"] = round(time.perf_counter() - t_wall, 1)
     (out / "balltrack.json").write_text(json.dumps({"stereo": {str(k): v for k, v in tracked.items()}, "cams": peaks}))
     times = {f"cam{c}": take.times[c][take.pairs[:, c]] / 1e9 for c in (0, 1)}

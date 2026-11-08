@@ -132,3 +132,26 @@ class MovingCameras:
         R = np.broadcast_to(self.R[cam][ks][None], (B, n, 3, 3)).reshape(-1, 3, 3)
         t = np.broadcast_to(self.tvecs[cam][ks][None], (B, n, 3)).reshape(-1, 3)
         return project_rational(pos.reshape(-1, 3), R, t, K, dist).reshape(B, n, 2)
+
+
+class LiveCameras(MovingCameras):
+    """MovingCameras filled in as the poses arrive (live), kept for the last `cap` pairs only
+    (indexed by pair k mod cap; the predictor looks back a few seconds at most)."""
+
+    def __init__(self, lenses, size=SVGA, cap=4096):
+        nan = {c: np.full((cap, 3), np.nan) for c in lenses}
+        super().__init__(lenses, nan, {c: v.copy() for c, v in nan.items()}, size)
+        self.cap = cap
+
+    def set(self, k, cam, rvec, tvec):
+        i = k % self.cap
+        r = np.asarray(rvec, float) if rvec is not None else np.full(3, np.nan)
+        self.rvecs[cam][i] = r
+        self.tvecs[cam][i] = np.asarray(tvec, float) if tvec is not None else np.nan
+        self.R[cam][i] = cv2.Rodrigues(r)[0] if np.isfinite(r).all() else np.nan
+
+    def at(self, k):
+        return super().at(k % self.cap)
+
+    def project_obs(self, cam, pos, ks):
+        return super().project_obs(cam, pos, np.asarray(ks) % self.cap)
