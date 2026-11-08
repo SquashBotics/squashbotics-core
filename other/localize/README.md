@@ -232,7 +232,7 @@ or turns the ball around with no impact (stray frames: a racket rim, a hand); on
 
 ##### On the robot: the predictor beside the tracker
 
-A fit takes ~15 ms on one core here (`cd tracking && python bench_predict.py` times it on any
+A fit takes ~12 ms on one core here (`cd tracking && python bench_predict.py` times it on any
 machine, no footage needed; install numba, `uv sync --extra fast`, for the compiled integrator:
 ~5x). So live it runs in a process of its own: the loop sends it every frame (ball + both
 cameras' poses) and never waits; it refits on the newest frame whenever it is free and
@@ -250,8 +250,8 @@ A fit up to ~8 frames (~70 ms) late costs no measurable accuracy at the racket c
 | | 300 ms before | 200 ms | 100 ms |
 |---|---|---|---|
 | 200-300 s, fit every frame | 23 cm | 17 cm | 27 cm |
-| 200-300 s, real-time replay (fits ~2.1 frames late; two runs) | 22-27 cm | 38-40 cm | 14-20 cm |
-| ...and 500 ms before (median / p90) | 36-46 / 57-81 cm (fit every frame: 18 / 50 cm) | | |
+| 200-300 s, real-time replay (fits ~1.5 frames late; two runs) | 34-36 cm | 30-31 cm | 16-18 cm |
+| ...and 500 ms before (median / p90) | 35-42 / 63-76 cm (fit every frame: 18 / 50 cm) | | |
 | 490-560 s, live run with `LIVE_PREDICT` (before the early cap) | 19 cm | 13 cm | 4 cm |
 
 (p90 over ~23 shots is the 2nd-3rd worst shot: identical replays move it by +-20 cm.) In the
