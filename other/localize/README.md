@@ -242,7 +242,14 @@ publishes that prediction.
 LIVE_PREDICT=<other runs' fitted.json,...> courtloc live ...   # live_predictions.json, as delivered
 PREDICT_REPLAY=1 courtloc predict-ball <take> --played out/     # a recorded run fed at the cameras' pace
 PREDICT_EVERY=N courtloc predict-ball ...                       # emulate a fit taking N frames
+PREDICT_EVERY=1 PREDICT_DELAY=D courtloc predict-ball ...       # every frame fitted, D frames late
 ```
+
+The earliest warning is the one delay costs: for many shots 500 ms before the contact is only
+30-60 ms after the wall, where each frame changes the fit a lot. 200-300 s, median error 500 ms
+before the contact: fitted every frame and used at once 18 cm, 1 frame late 32 cm, 2 late 35 cm,
+every 2nd frame 2 late 40 cm (one worker at ~12 ms a fit). So a second worker would buy ~5 cm
+there; the rest is the latency itself.
 
 A fit up to ~8 frames (~70 ms) late costs no measurable accuracy at the racket contact. Held out
 (bounce values from the other stretches), worst 10% at the racket contact:

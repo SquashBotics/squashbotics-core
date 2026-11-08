@@ -24,24 +24,25 @@ def frames(tracked, times):
                         {c: s[c] for c in CAMS}, np.asarray(s["X"], float)) if s else None)
 
 
-def run(tracked, times, cams, params, progress=None, local=False, every=1):
+def run(tracked, times, cams, params, progress=None, local=False, every=1, delay=None):
     """{k: Prediction made at frame k}, feeding the tracker's frames one at a time. every=N:
     emulate a fit that takes N frames of compute (run beside the tracker): refit every N
     frames, each fit delivered N frames after its last frame (k, t_made: when delivered),
-    unless the prediction ended in between."""
-    pr, out, pending = Predictor(cams, params, local=local), {}, None
+    unless the prediction ended in between. delay: frames late instead of N (e.g. several fits
+    side by side: every=1, delay=2)."""
+    delay = (every if every > 1 else 0) if delay is None else delay
+    pr, out, pending = Predictor(cams, params, local=local), {}, []
     for i, (k, f) in enumerate(frames(tracked, times)):
-        if pending is not None and k >= pending[0]:
-            due, q = pending
-            pending = None
-            if pr.active and pr.pred is not None and pr.pred.wall["t"] == q.wall["t"]:
+        while pending and k >= pending[0][0]:
+            due, q = pending.pop(0)
+            if pr.active and pr.pred is not None and abs(pr.pred.wall["t"] - q.wall["t"]) < 0.05:   # same shot
                 out[k] = replace(q, k=k, t_made=float(times["mid"][k]))
         p = pr.update(k, f, fit=every == 1 or k % every == 0)
         if p is not None and p.k == k:
-            if every == 1:
+            if delay == 0:
                 out[k] = p
             else:
-                pending = (k + every, p)
+                pending.append((k + delay, p))
         if progress and i % 1000 == 0:
             progress(f"{i}/{tracked['k1'] - tracked['k0']} frames, {len(out)} predictions")
     return out
