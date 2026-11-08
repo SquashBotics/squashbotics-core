@@ -21,10 +21,55 @@ def _accel(v, g, k):
     return a
 
 
+try:                                    # optional: compiled RK4, ~the same numbers, far less overhead
+    import numba as _nb
+except ImportError:                     # (plain numpy below otherwise)
+    _nb = None
+
+if _nb is not None:
+    @_nb.njit(cache=True, fastmath=False)
+    def _rk4_rows(p0, v0, g, k, n, h):
+        M = p0.shape[0]
+        P = np.empty((n + 1, M, 3))
+        V = np.empty((n + 1, M, 3))
+        P[0], V[0] = p0, v0
+        a = np.empty((4, 3))
+        vs = np.empty((4, 3))
+        for m in range(M):
+            p = p0[m].copy()
+            v = v0[m].copy()
+            for i in range(n):
+                vs[0] = v
+                for s in range(4):
+                    if s > 0:
+                        c = 0.5 * h if s < 3 else h
+                        for d in range(3):
+                            vs[s, d] = v[d] + c * a[s - 1, d]
+                    sp = np.sqrt(vs[s, 0] ** 2 + vs[s, 1] ** 2 + vs[s, 2] ** 2)
+                    for d in range(3):
+                        a[s, d] = -k[m] * sp * vs[s, d]
+                    a[s, 2] -= g[m]
+                for d in range(3):
+                    p[d] = p[d] + h / 6 * (vs[0, d] + 2 * vs[1, d] + 2 * vs[2, d] + vs[3, d])
+                    v[d] = v[d] + h / 6 * (a[0, d] + 2 * a[1, d] + 2 * a[2, d] + a[3, d])
+                P[i + 1, m] = p
+                V[i + 1, m] = v
+        return P, V
+
+
 def _integrate(p0, v0, T, g, k, dt):
     """States at n+1 evenly spaced times from 0 to T (T may be negative)."""
     n = max(1, int(np.ceil(abs(T) / dt)))
     h = T / n
+    if _nb is not None:
+        p0, v0 = np.broadcast_arrays(np.asarray(p0, float), np.asarray(v0, float))
+        shp = p0.shape
+        lead = shp[:-1] + (1,)
+        gg = np.ascontiguousarray(np.broadcast_to(np.asarray(g, float), lead).reshape(-1))
+        kk = np.ascontiguousarray(np.broadcast_to(np.asarray(k, float), lead).reshape(-1))
+        P, V = _rk4_rows(np.ascontiguousarray(p0.reshape(-1, 3)), np.ascontiguousarray(v0.reshape(-1, 3)),
+                         gg, kk, n, h)
+        return np.linspace(0.0, T, n + 1), P.reshape((n + 1,) + shp), V.reshape((n + 1,) + shp)
     P, V = [p0], [v0]
     p, v = p0, v0
     for _ in range(n):

@@ -34,6 +34,49 @@ def _rk4(p, v, h, g, k):
     return p + h / 6 * (v + 2 * v2 + 2 * v3 + v4), v + h / 6 * (a1 + 2 * a2 + 2 * a3 + a4)
 
 
+try:
+    import numba as _nb
+except ImportError:
+    _nb = None
+
+if _nb is not None:
+    @_nb.njit(cache=True)
+    def _until_hit(p, v, live, g, k, h, i0, n, every, X, AX, PL, SG):
+        """Steps i0..n while no live row reaches a surface (recording X); returns the first
+        step that reaches one with its uncommitted state, or n + 1."""
+        B = p.shape[0]
+        pn, vn = np.empty_like(p), np.empty_like(v)
+        a = np.empty((4, 3))
+        vs = np.empty((4, 3))
+        for i in range(i0, n + 1):
+            for r in range(B):
+                vs[0] = v[r]
+                for s in range(4):
+                    if s > 0:
+                        c = 0.5 * h if s < 3 else h
+                        for d in range(3):
+                            vs[s, d] = v[r, d] + c * a[s - 1, d]
+                    sp = np.sqrt(vs[s, 0] ** 2 + vs[s, 1] ** 2 + vs[s, 2] ** 2)
+                    for d in range(3):
+                        a[s, d] = -k * sp * vs[s, d]
+                    a[s, 2] -= g
+                for d in range(3):
+                    pn[r, d] = p[r, d] + h / 6 * (vs[0, d] + 2 * vs[1, d] + 2 * vs[2, d] + vs[3, d])
+                    vn[r, d] = v[r, d] + h / 6 * (a[0, d] + 2 * a[1, d] + 2 * a[2, d] + a[3, d])
+            for r in range(B):
+                if live[r]:
+                    for j in range(AX.shape[0]):
+                        if SG[j] * (pn[r, AX[j]] - PL[j]) > 0 and SG[j] * vn[r, AX[j]] > 0:
+                            return i, pn, vn
+            p[:] = pn
+            v[:] = vn
+            if i % every == 0:
+                for r in range(B):
+                    if live[r]:
+                        X[r, i // every] = p[r]
+        return n + 1, pn, vn
+
+
 def propagate(p, v, t0, params, horizon=2.0, dt=0.005):
     """{"t": (N,) absolute times, "X": (B, N, 3) (NaN once a row has stopped), "events": per row
     [{surface, t, X, v_in, v_out}]}."""
@@ -48,15 +91,22 @@ def propagate(p, v, t0, params, horizon=2.0, dt=0.005):
     events = [[] for _ in range(B)]
     floors = np.zeros(B, int)
     live = np.ones(B, bool)
-    for i in range(1, n + 1):
+    i = 0
+    while i < n:
+        i += 1
         if not live.any():
             break
-        pn, vn = _rk4(p, v, STEP, g, k)
-        if not ((_SG * (pn[:, _AX] - _PL) > 0) & (_SG * vn[:, _AX] > 0))[live].any():
-            p, v = pn, vn                       # no surface reached this step (the usual case)
-            if i % every == 0:
-                X[live, i // every] = p[live]
-            continue
+        if _nb is not None:                     # compiled: straight to the next step that reaches a surface
+            i, pn, vn = _until_hit(p, v, live, float(g), float(k), STEP, i, n, every, X, _AX, _PL, _SG)
+            if i > n:
+                break
+        else:
+            pn, vn = _rk4(p, v, STEP, g, k)
+            if not ((_SG * (pn[:, _AX] - _PL) > 0) & (_SG * vn[:, _AX] > 0))[live].any():
+                p, v = pn, vn                   # no surface reached this step (the usual case)
+                if i % every == 0:
+                    X[live, i // every] = p[live]
+                continue
         for name, (axis, plane, sign, group) in SURFACES.items():
             hit = live & (sign * (pn[:, axis] - plane) > 0) & (sign * vn[:, axis] > 0)
             for r in np.nonzero(hit)[0]:
