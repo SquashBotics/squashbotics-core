@@ -27,7 +27,7 @@ except ImportError:                     # (plain numpy below otherwise)
     _nb = None
 
 if _nb is not None:
-    @_nb.njit(cache=True, fastmath=False)
+    @_nb.njit(cache=True, error_model="numpy")
     def _rk4_rows(p0, v0, g, k, n, h):
         M = p0.shape[0]
         P = np.empty((n + 1, M, 3))
@@ -130,7 +130,7 @@ def _grid(p0, v0, lo, hi, g, k, dt):
 
 
 if _nb is not None:
-    @_nb.njit(cache=True)
+    @_nb.njit(cache=True, error_model="numpy")
     def _hermite_each(grid, P, V, ts, g, k):
         """simulate_each's read-out: row b of the grid states at its own times ts[b]."""
         B, N = ts.shape
@@ -161,7 +161,7 @@ if _nb is not None:
 
 
 if _nb is not None:
-    @_nb.njit(cache=True)
+    @_nb.njit(cache=True, error_model="numpy")
     def _each(p0, v0, ts, g, k, dt):
         """simulate_each in one call: _grid's grid and states (same steps), then the read-out."""
         lo, hi = 0.0, 0.0

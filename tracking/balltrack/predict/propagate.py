@@ -40,7 +40,7 @@ except ImportError:
     _nb = None
 
 if _nb is not None:
-    @_nb.njit(cache=True)
+    @_nb.njit(cache=True, error_model="numpy")
     def _until_hit(p, v, live, g, k, h, i0, n, every, X, AX, PL, SG):
         """Steps i0..n while no live row reaches a surface (recording X); returns the first
         step that reaches one with its uncommitted state, or n + 1."""
@@ -78,7 +78,7 @@ if _nb is not None:
 
 
 if _nb is not None:
-    @_nb.njit(cache=True)
+    @_nb.njit(cache=True, error_model="numpy")
     def _run(p, v, g, k, h, n, every, X, AX, PL, SG, LAW, E, EA, EB, GRIP, is_floor, max_floor):
         """All of propagate's stepping and bounces; events as rows (row, surface, t step, X, v_in, v_out)."""
         B = p.shape[0]

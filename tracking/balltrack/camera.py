@@ -109,6 +109,34 @@ def project_rational(X, R, t, K, dist):
     return np.stack([K[0, 0] * xd + K[0, 1] * yd + K[0, 2], K[1, 1] * yd + K[1, 2]], axis=1)
 
 
+try:                                    # optional: compiled projection for the fits (same model)
+    import numba as _nb
+except ImportError:
+    _nb = None
+
+if _nb is not None:
+    @_nb.njit(cache=True, error_model="numpy")
+    def _project_each(pos, R, t, K, d):
+        """project_rational of pos (B, n, 3), point j with pose (R[j], t[j]) -> (B, n, 2)."""
+        B, n = pos.shape[0], pos.shape[1]
+        out = np.empty((B, n, 2))
+        k1, k2, p1, p2, k3, k4, k5, k6 = d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]
+        for b in range(B):
+            for j in range(n):
+                X0, X1, X2 = pos[b, j, 0], pos[b, j, 1], pos[b, j, 2]
+                c0 = R[j, 0, 0] * X0 + R[j, 0, 1] * X1 + R[j, 0, 2] * X2 + t[j, 0]
+                c1 = R[j, 1, 0] * X0 + R[j, 1, 1] * X1 + R[j, 1, 2] * X2 + t[j, 1]
+                c2 = R[j, 2, 0] * X0 + R[j, 2, 1] * X1 + R[j, 2, 2] * X2 + t[j, 2]
+                x, y = c0 / c2, c1 / c2
+                r2 = x * x + y * y
+                radial = (1 + r2 * (k1 + r2 * (k2 + r2 * k3))) / (1 + r2 * (k4 + r2 * (k5 + r2 * k6)))
+                xd = x * radial + 2 * p1 * x * y + p2 * (r2 + 2 * x * x)
+                yd = y * radial + p1 * (r2 + 2 * y * y) + 2 * p2 * x * y
+                out[b, j, 0] = K[0, 0] * xd + K[0, 1] * yd + K[0, 2]
+                out[b, j, 1] = K[1, 1] * yd + K[1, 2]
+        return out
+
+
 class MovingCameras:
     """Both cameras of a rig that moves: fixed lenses, a pose per frame pair k (cameras that
     see nothing in a pair have NaN poses there). at(k) gives that pair's {cam: Camera};
@@ -129,6 +157,11 @@ class MovingCameras:
         """pos (B, n, 3) seen by `cam` in pairs ks (n,) -> (B, n, 2) px."""
         B, n = pos.shape[:2]
         K, dist = self.lenses[cam]
+        if _nb is not None:
+            d = np.zeros(8)
+            d[:min(8, len(dist))] = dist[:8]
+            return _project_each(np.ascontiguousarray(pos, float), np.ascontiguousarray(self.R[cam][ks]),
+                                 np.ascontiguousarray(self.tvecs[cam][ks]), K, d)
         R = np.broadcast_to(self.R[cam][ks][None], (B, n, 3, 3)).reshape(-1, 3, 3)
         t = np.broadcast_to(self.tvecs[cam][ks][None], (B, n, 3)).reshape(-1, 3)
         return project_rational(pos.reshape(-1, 3), R, t, K, dist).reshape(B, n, 2)
