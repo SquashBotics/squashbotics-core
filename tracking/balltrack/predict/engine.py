@@ -291,7 +291,7 @@ class Predictor:
         impact (seen or passed), if there are LOCAL_MIN of them in the last LOCAL_S."""
         last = max([p.wall["t"]] + [e["t"] for e in p.events if e["t"] <= frame.t])
         fs = [f for f in self.buf if f.t > last + 0.01 and f.t >= frame.t - LOCAL_S and f.value >= LOCAL_VALUE]
-        if len(fs) < LOCAL_MIN:
+        if len(fs) < LOCAL_MIN or frame.value < LOCAL_VALUE:
             return p
         t = np.array([f.t for f in fs])
         X = np.array([f.X for f in fs])
@@ -299,9 +299,7 @@ class Predictor:
         p0, v0, _ = robust_arc(t, X, _cams_at(self.cams, frame.k), g)
         tau, a = frame.t - t[0], np.array([0.0, 0.0, -g])
         pn, vn = p0 + v0 * tau + 0.5 * a * tau ** 2, v0 + a * tau
-        tl = t[-1] - t[0]                       # the newest strong frame (the current one may be weak)
-        pl = p0 + v0 * tl + 0.5 * a * tl ** 2
-        if not np.isfinite(pn).all() or np.linalg.norm(pl - X[-1]) > LOCAL_GATE:
+        if not np.isfinite(pn).all() or np.linalg.norm(pn - np.asarray(frame.X, float)) > LOCAL_GATE:
             return p                            # the arc misses the ball it was fitted to: keep the joint fit
         ts, Xs = p.path["t"], p.path["X"]
         i = int(np.searchsorted(ts, frame.t))
