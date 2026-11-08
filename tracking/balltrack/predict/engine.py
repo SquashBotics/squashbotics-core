@@ -48,6 +48,8 @@ CHECK_FROM = 3        # frames after the wall before disagreement can end a pred
 MIN_POST = 2          # frames after the fitted wall moment before a prediction is published
 MAX_WAIT = 15         # frames after a detection without any usable prediction: give up
 N_DRAWS = 64
+FIT_TOL = float(__import__("os").environ.get("PREDICT_FIT_TOL", 1e-10))   # relative cost change to stop the per-frame fit
+FIT_ITER = int(__import__("os").environ.get("PREDICT_FIT_ITER", 100))
 HORIZON = 2.0         # s of path from the wall
 PRIOR_N = tuple(float(x) for x in __import__("os").environ.get("PREDICT_PRIOR_N", "0.08,0.3").split(","))   # prior spread of the rebound into the wall: 8% of the speed in + 0.3 m/s (measured: ~7% robust)
 PRIOR_T = tuple(float(x) for x in __import__("os").environ.get("PREDICT_PRIOR_T", "0.15,0.5").split(","))   # ...and along it: 15% + 0.5 m/s (measured grip: ~5% robust, 9% sd)
@@ -259,7 +261,8 @@ class Predictor:
                 r = model.residuals(X)
                 r[:, :npx] /= PX_SIGMA                    # (the plane terms after them stay exact)
                 return np.hstack([r, self._bounce_prior(X, model)])
-            res = solve(fun, model.x0, f_scale=1.0, n_exact=model.n_exact + 3 * len(self.impacts))
+            res = solve(fun, model.x0, f_scale=1.0, n_exact=model.n_exact + 3 * len(self.impacts),
+                        tol=FIT_TOL, max_iter=FIT_ITER)
             if not res.ok:
                 return self.pred
             taus = model.unpack(res.x[None])[2][0]

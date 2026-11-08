@@ -2,7 +2,7 @@
 
 At a bounce the velocity into the surface is reversed and scaled by that surface's restitution,
 and the velocity along it by its grip (params from predict/params.py). The contact moment is
-found within the 1 ms step by interpolation, so bounce points are accurate to ~mm. A row stops
+found within the 2.5 ms step by interpolation, so bounce points are accurate to ~mm. A row stops
 after its second floor bounce (the rally is over by then). Batched over rows (e.g. draws from
 the fit's uncertainty).
 """
@@ -12,7 +12,7 @@ from ..court import LENGTH, WIDTH
 from ..physics.flight import BALL_R, _accel
 from .params import restitution
 
-STEP = 0.001
+STEP = 0.0025        # s: RK4 step; a hit is interpolated within it (position error ~a h^2/8 < 0.1 mm)
 # surface -> (axis, plane of the ball centre, sign of "beyond it", params group)
 SURFACES = {"floor": (2, BALL_R, -1, "floor"), "left": (0, BALL_R, -1, "side"),
             "right": (0, WIDTH - BALL_R, +1, "side"), "back": (1, BALL_R, -1, "back"),
