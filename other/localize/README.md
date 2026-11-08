@@ -226,6 +226,41 @@ where the intercept planner (`balltrack/predict/intercept.py`; the robot's speed
 and reach there are placeholders) would send the robot. The first 30-50 ms after the wall are the
 weak spot (half a second ahead, 50-70 cm): the rebound moves along the cameras' line of sight.
 
+The mid-flight restart is skipped when its arc misses the newest measured ball by more than 30 cm
+or turns the ball around with no impact (stray frames: a racket rim, a hand); on the held-out
+490-560 s that took the worst 10% at the racket contact, 300 ms before, from 178 cm to 16 cm.
+
+##### On the robot: the predictor beside the tracker
+
+A fit takes ~30 ms on one core here (`cd tracking && python bench_predict.py` times it on any
+machine, no footage needed; install numba, `uv sync --extra fast`, for the compiled integrator:
+~5x). So live it runs in a process of its own: the loop sends it every frame (ball + both
+cameras' poses) and never waits; it refits on the newest frame whenever it is free and
+publishes that prediction.
+
+```
+LIVE_PREDICT=<other runs' fitted.json,...> courtloc live ...   # live_predictions.json, as delivered
+PREDICT_REPLAY=1 courtloc predict-ball <take> --played out/     # a recorded run fed at the cameras' pace
+PREDICT_EVERY=N courtloc predict-ball ...                       # emulate a fit taking N frames
+```
+
+A fit up to ~8 frames (~70 ms) late costs no measurable accuracy at the racket contact. Held out
+(bounce values from the other stretches), worst 10% at the racket contact:
+
+| | 300 ms before | 200 ms | 100 ms |
+|---|---|---|---|
+| 200-300 s, fit every frame | 43 cm | 40 cm | 42 cm |
+| 200-300 s, real-time replay (fits ~4 frames late) | 44-47 cm | 20-50 cm | 12-41 cm |
+| 490-560 s, live run with `LIVE_PREDICT` | 19 cm | 13 cm | 4 cm |
+
+(p90 over ~23 shots is the 2nd-3rd worst shot: identical replays move it by +-20 cm.)
+
+The live output also drops the ball from the 6th weak sighting in a row on one track (value
+< 0.03, a peak kept only for lying in the ball's gate: mostly the racket rim or a hand;
+`LIVE_WEAK_RUN`, 0 to turn it off). The search itself is unchanged. 490-560 s: 3274 -> 3304
+frames explained by the ball fit, 92.2% -> 94.3% of those tracked, all 24 front-wall hits kept
+(from the 3rd sighting it lost one: the ball is faint coming into the wall, 9 m away).
+
 `poses.csv` has one row per frame pair:
 
 - `x y z`: rig midpoint between the two cameras, in metres.
