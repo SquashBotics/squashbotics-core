@@ -42,15 +42,10 @@ class Settings:
     spawn_min: float = 0.1     # a new track needs a candidate at least this ball-like
     out_min: float = 0.05      # show nothing below this ball value
     merge_px: float = 0.0      # merge candidates this close in both cameras (0: off)
-    weak_value: float = 0.0    # a sighting under this value is weak (0: off)...
-    weak_run: int = 3          # ...and from this many weak ones in a row the track isn't shown
 
 
 RULES = Settings()                                          # motion blobs + re-ranker
-# network: weak = a peak kept only for being in the ball's gate (value floor 0.02). On the held-out
-# moving stretch, the 3rd+ such sighting in a row was the ball 8 times in 70 (racket rim, hands);
-# a strong sighting 96% of the time. The track lives on, so it is shown again on the next strong one.
-NET = Settings(spawn_min=0.02, out_min=0.01, merge_px=12.0, weak_value=0.03)
+NET = Settings(spawn_min=0.02, out_min=0.01, merge_px=12.0)  # trained heatmap network
 
 
 def merge_close(pairs, px):
@@ -71,7 +66,6 @@ class Track:
     hits: int = 1
     values: list = field(default_factory=list)
     penalty: float = 1.0
-    weak: int = 0                  # weak sightings in a row (Settings.weak_value)
 
     def predict(self, k):
         return {c: self.uv[c] + self.vel[c] * (k - self.k) for c in CAMS}
@@ -120,7 +114,6 @@ class OnlineTracker:
             t.uv, t.k = cd["uv"], k
             t.hits += 1
             t.values.append(cd["value"])
-            t.weak = t.weak + 1 if cd["value"] < self.settings.weak_value else 0
             live[ti] = ci
             used.add(ci)
         for ci, cd in enumerate(cands):
@@ -163,9 +156,6 @@ class OnlineTracker:
             choice = best
         if choice is None or bv[choice] < self.settings.out_min:
             return None
-        if self.tracks[choice].weak >= self.settings.weak_run:
-            self.out_id = self.tracks[choice].id
-            return None                    # following only weak peaks (a racket's rim): show nothing
         t, cd = self.tracks[choice], cands[live[choice]]
         self.out_id = t.id
         return {"cam0": [float(v) for v in cd["cam0"]], "cam1": [float(v) for v in cd["cam1"]],
