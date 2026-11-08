@@ -27,6 +27,7 @@ BEFORE_CONTACT = (1.0, 0.75, 0.5, 0.3, 0.2, 0.1)   # s before the player's racke
 HORIZONS = (0.1, 0.25, 0.5, 1.0)       # s ahead of the moment a prediction is made
 SINCE_WALL = (0.03, 0.05, 0.1, 0.2)    # s after the wall hit: report the prediction made by then
 MAX_DT = 0.006                         # a fitted frame this close to the target time is the truth
+LOCAL = __import__("os").environ.get("PREDICT_LOCAL", "1") == "1"   # the local restart from the newest frames (a moving robot); 0: the joint fit only
 
 
 def load_run(take, played):
@@ -197,7 +198,7 @@ def predict_ball(take, played, params_from_paths, log=print, rescore=False, para
     if rescore and pp.is_file():
         preds = load_predictions(played)
     else:
-        preds = run(tracked, times, cams, params, progress=log, local=True)   # (a moving robot)
+        preds = run(tracked, times, cams, params, progress=log, local=LOCAL)
         pp.write_text(json.dumps({str(k): p.to_json() for k, p in preds.items()}))
     contact, n_contacts = contact_table(preds, fitted, cams)
     rows = horizon_table(preds, fitted, times)
