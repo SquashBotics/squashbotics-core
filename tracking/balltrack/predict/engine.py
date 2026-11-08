@@ -163,6 +163,8 @@ class Predictor:
                 self._reset()
             elif self.pred is not None and frame.t > self.pred.path["t"][np.isfinite(self.pred.path["X"][:, 0])][-1]:
                 self._reset()                                   # its path is over
+            elif self.pred is not None and frame.t > self.pred.wall["t"] + HORIZON:
+                self._reset()                                   # past the horizon (a rolling ball must not keep it alive)
             elif self.pred is None and len(self.post) >= MAX_WAIT:
                 self._reset()                                   # detected, but nothing usable came of it
             else:
@@ -288,6 +290,8 @@ class Predictor:
         tau, a = frame.t - t[0], np.array([0.0, 0.0, -g])
         pn, vn = p0 + v0 * tau + 0.5 * a * tau ** 2, v0 + a * tau
         end = p.path["t"][np.isfinite(p.path["X"][:, 0])][-1]
+        if end <= frame.t:
+            return p                            # its path is over: don't extend it past HORIZON
         out = propagate(pn[None], vn[None], frame.t, self.params, horizon=max(end - frame.t, 0.05))
         before = p.path["t"] < frame.t
         path = {"t": np.concatenate([p.path["t"][before], out["t"]]),
