@@ -62,14 +62,19 @@ def _integrate(p0, v0, T, g, k, dt):
     n = max(1, int(np.ceil(abs(T) / dt)))
     h = T / n
     if _nb is not None:
-        p0, v0 = np.broadcast_arrays(np.asarray(p0, float), np.asarray(v0, float))
+        p0, v0 = np.asarray(p0, float), np.asarray(v0, float)
+        if p0.shape != v0.shape:
+            p0, v0 = np.broadcast_arrays(p0, v0)
         shp = p0.shape
-        lead = shp[:-1] + (1,)
-        gg = np.ascontiguousarray(np.broadcast_to(np.asarray(g, float), lead).reshape(-1))
-        kk = np.ascontiguousarray(np.broadcast_to(np.asarray(k, float), lead).reshape(-1))
+        m = p0.size // 3
+        gg, kk = np.asarray(g, float), np.asarray(k, float)
+        gg = gg.reshape(-1) if gg.size == m else np.broadcast_to(gg, shp[:-1] + (1,)).reshape(-1)
+        kk = kk.reshape(-1) if kk.size == m else np.broadcast_to(kk, shp[:-1] + (1,)).reshape(-1)
         P, V = _rk4_rows(np.ascontiguousarray(p0.reshape(-1, 3)), np.ascontiguousarray(v0.reshape(-1, 3)),
-                         gg, kk, n, h)
-        return np.linspace(0.0, T, n + 1), P.reshape((n + 1,) + shp), V.reshape((n + 1,) + shp)
+                         np.ascontiguousarray(gg), np.ascontiguousarray(kk), n, h)
+        grid = np.arange(n + 1) * h                         # (= np.linspace(0, T, n + 1))
+        grid[-1] = T
+        return grid, P.reshape((n + 1,) + shp), V.reshape((n + 1,) + shp)
     P, V = [p0], [v0]
     p, v = p0, v0
     for _ in range(n):

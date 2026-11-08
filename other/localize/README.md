@@ -232,7 +232,7 @@ or turns the ball around with no impact (stray frames: a racket rim, a hand); on
 
 ##### On the robot: the predictor beside the tracker
 
-A fit takes ~20 ms on one core here (`cd tracking && python bench_predict.py` times it on any
+A fit takes ~15 ms on one core here (`cd tracking && python bench_predict.py` times it on any
 machine, no footage needed; install numba, `uv sync --extra fast`, for the compiled integrator:
 ~5x). So live it runs in a process of its own: the loop sends it every frame (ball + both
 cameras' poses) and never waits; it refits on the newest frame whenever it is free and
