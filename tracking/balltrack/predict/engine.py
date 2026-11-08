@@ -57,6 +57,7 @@ MAX_BOUNCES = 3          # bounces after the front wall that join the fit; then 
 GROUP = {"front": "front", "left": "side", "right": "side", "back": "back", "floor": "floor"}
 LOCAL_S = 0.15          # s of the newest tracked frames for the local restart (mid-flight)...
 LOCAL_MIN = 8           # ...at least this many, all after the last impact
+LOCAL_GATE = 0.30       # m: a restart further than this from the newest measured ball is a bad arc (stray frames)
 WALL_EARLY_S = 2 / 114  # the arc may say the wall is still this far ahead...
 WALL_LATE_S = 8 / 114   # ...or already this long ago (depth, so timing, is noisy at the wall)
 
@@ -296,6 +297,8 @@ class Predictor:
         p0, v0, _ = robust_arc(t, X, _cams_at(self.cams, frame.k), g)
         tau, a = frame.t - t[0], np.array([0.0, 0.0, -g])
         pn, vn = p0 + v0 * tau + 0.5 * a * tau ** 2, v0 + a * tau
+        if not np.isfinite(pn).all() or np.linalg.norm(pn - np.asarray(frame.X, float)) > LOCAL_GATE:
+            return p                            # the arc misses the ball it was fitted to: keep the joint fit
         end = p.path["t"][np.isfinite(p.path["X"][:, 0])][-1]
         if end <= frame.t:
             return p                            # its path is over: don't extend it past HORIZON
