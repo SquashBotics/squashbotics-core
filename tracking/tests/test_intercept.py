@@ -27,7 +27,7 @@ def test_plan_picks_the_earliest_reachable_hittable_point():
 
 
 def test_plan_stops_within_reach_and_ignores_after_the_second_floor_bounce():
-    r = Robot(v_max=1.0, a_max=10.0, reaction=0.0, reach=0.5)
+    r = Robot(v_max=1.0, a_max=10.0, reaction=0.0, reach=0.5, z_lo=0.15, z_hi=1.2)
     t = np.linspace(0, 1, 101)
     X = np.column_stack([np.full_like(t, 4.0), np.full_like(t, 2.0), np.full_like(t, 0.5)])
     ev = [{"surface": "floor", "t": 0.2}, {"surface": "floor", "t": 0.4}]

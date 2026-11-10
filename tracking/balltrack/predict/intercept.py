@@ -8,7 +8,11 @@ and before its second floor bounce (the rally is over then). The target is the e
 hittable point the robot can get within reach of by the time the ball is there; if there is
 none, the hittable point it misses by the least time (so it still heads the right way).
 
-Every number in Robot is a placeholder until the real robot's are known.
+Robot's numbers are SRB-1's as the drill simulator has them (srbteam/squashdemo,
+src/drill_engine_v1.js defaultRobotSpec and its config): holonomic, 1.4 m/s, 2.75 m/s^2, 0.10 s
+reaction (re-plans every 0.05 s), catching with a net 25-61 in high (0.635-1.549 m) and +-8 in
+(0.203 m) wide. Home: its base's corner at (court width - 1.60, short line), so its centre ~0.2 m
+further in; that is ~(5.0, 4.1) in this court's frame (front wall at y = 9.75) on that side.
 """
 from dataclasses import dataclass
 
@@ -17,12 +21,12 @@ import numpy as np
 
 @dataclass
 class Robot:
-    v_max: float = 3.0            # m/s
-    a_max: float = 4.0            # m/s^2
-    reaction: float = 0.05        # s before it starts moving (compute, comms)
-    reach: float = 0.4            # m from its centre to where it can hit
-    z_lo: float = 0.15            # m: lowest ball centre it can hit
-    z_hi: float = 1.2             # m: highest
+    v_max: float = 1.4            # m/s
+    a_max: float = 2.75           # m/s^2
+    reaction: float = 0.10        # s before it starts moving (compute, comms)
+    reach: float = 0.203          # m from its centre to where it can catch (the net's half-width)
+    z_lo: float = 0.635           # m: lowest ball centre it can catch (net bottom)
+    z_hi: float = 1.549           # m: highest (net top)
 
 
 def travel_time(d, robot):
