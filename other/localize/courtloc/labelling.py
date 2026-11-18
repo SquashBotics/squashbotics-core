@@ -119,7 +119,7 @@ class _Replay(LiveRobot):
 
 
 def build_training(take, rig, nominal, crt, label_dir, out, corners=True, seed=0, log=print,
-                   sources=("human",)):
+                   sources=("human",), every=1):
     """Replays the label take's stretch and saves REGION-px inputs at its labels of `sources`
     ("human": clicked; "fit": fit-labels)."""
     label_dir, out = Path(label_dir), Path(out)
@@ -142,6 +142,9 @@ def build_training(take, rig, nominal, crt, label_dir, out, corners=True, seed=0
             if d["pair"] in inv:
                 want.setdefault(inv[d["pair"]], []).append((d["cam"], d["pair"], {**d, "neg": True, "split": nd["split"]}))
                 negs.append(d)
+    if every > 1:                                            # neighbouring frames are near-duplicates: keep
+        want = {p: [x for x in v if x[2].get("neg") or x[1] % every == 0] for p, v in want.items()}   # 1 in `every` ball labels
+        want = {p: v for p, v in want.items() if v}
     if not want:
         raise ValueError(f"no {'/'.join(sources)} labels in {seg / 'labels'}")
     rng = np.random.default_rng(seed)
