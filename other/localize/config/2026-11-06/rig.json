@@ -74,6 +74,7 @@
  "depth_scale_fix": {
   "scale": 1.025,
   "from": "2026-11-06 ball drops (Milo): bounces pulled 6-11 cm toward the rig along the view ray, best scale 1.019 from positions (5 drops), 1.030 from the falls' gravity; the Oct 16 physics fits' g 9.44-9.53 says 1.03-1.04",
-  "checked": "re-run of the drops with it: median 9.8 -> 7.5 cm from the spots, worst 11.2 -> 9.1 cm, the falls' g 9.53 -> 9.76 m/s^2; the physics fit over the stretch g 9.47 -> 9.63, its in-flight share unchanged (52.1 vs 51.5%)"
+  "checked": "re-run of the drops with it: median 9.8 -> 7.5 cm from the spots, worst 11.2 -> 9.1 cm, the falls' g 9.53 -> 9.76 m/s^2; the physics fit over the stretch g 9.47 -> 9.63, its in-flight share unchanged (52.1 vs 51.5%)",
+  "not_for_october": "on the Oct 16 held-out 490-560 s it made things much worse (physics-consistent in-flight frames 3304 -> 2314, explained share 0.943 -> 0.665): the baseline also drives the court localizer. Use config/2026-10-16 for October footage; a calib-rig on November footage is being run to replace this scale with a measured rig."
  }
 }
