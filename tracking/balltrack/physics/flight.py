@@ -12,6 +12,7 @@ G = 9.81            # m/s^2
 K_DRAG = 0.016      # 1/m
 BALL_R = 0.02       # m
 DT = 0.01           # s: RK4 step (max error 4e-9 m over 2.3 s at up to 40 m/s, vs a 0.5 ms step; 0.002 cost 5x the time)
+MAX_T = 60.0        # s: simulate_each returns NaN for rows read further from their start (no real flight is that long)
 
 
 def _accel(v, g, k):
@@ -194,6 +195,12 @@ def simulate_each(p0, v0, ts, g=G, k=K_DRAG, dt=DT):
     g and k may be scalars or per-row arrays (B,)."""
     p0, v0, ts = np.asarray(p0, float), np.asarray(v0, float), np.asarray(ts, float)
     B = len(p0)
+    bad = ~np.all(np.isfinite(ts.reshape(B, -1)) & (np.abs(ts.reshape(B, -1)) <= MAX_T), axis=1)
+    if bad.any():                     # e.g. a wild trial step of a fit: NaN rows (rejected), not a grid of 1e9 steps
+        ts = np.where(bad.reshape((B,) + (1,) * (ts.ndim - 1)), 0.0, ts)
+        pos, vel = simulate_each(p0, v0, ts, g, k, dt)
+        pos[bad], vel[bad] = np.nan, np.nan
+        return pos, vel
     if _nb is not None:
         g, k = np.asarray(g, float), np.asarray(k, float)
         gg = g if g.shape == (B,) else np.broadcast_to(g, (B,))
