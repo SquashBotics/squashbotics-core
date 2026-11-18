@@ -171,6 +171,21 @@ distilled from the width-24 one (`train-multi --width 16 --teacher detector.pt -
 tracks as well (2624 vs 2552 tracked in flight; its positions within 7 mm of the width-24's) at
 half the CPU time.
 
+**The Nov 6 footage** (`config/2026-11-06/`: the rig re-measured with `calib-rig` on that day's
+take, baseline 0.526 m). The width-16 detector (v6s) fine-tuned for 2 epochs (lr 1e-4) on
+physics labels from three rally sessions (Milo's 400–835 s, 14-02-59, 14-13-37; ball labels on
+every 3rd pair, all look-alikes kept) plus the parked Oct labels. Session 13-43-16 was held out
+whole, as was the Oct 490–560 s stretch. The network size is unchanged, so the cost per frame is too.
+
+| held out | detector | tracked frames on an accepted flight | tracked frames explained by a flight | fit px median |
+|---|---|---|---|---|
+| Nov 6, 13-43-16 (414 s) | v6s | 25,593 | 79.7% | 0.55 |
+| | + Nov labels, epoch 1 | 27,888 | 87.7% | 0.54 |
+| | + Nov labels, epoch 2 | **29,659** | **93.1%** | 0.53 |
+| Oct 16, 490–560 s | v6s | 3,304 | 94.3% | 0.69 |
+| | + Nov labels, epoch 1 | 3,071 | 88.9% | 0.77 |
+| | + Nov labels, epoch 2 | **3,343** | **96.2%** | 0.74 |
+
 #### Speed (real time is ~8.8 ms per frame pair at 114 fps)
 
 On a MacBook (network on the GPU), the 490-560 s stretch, `ms_per_frame_ball`:
