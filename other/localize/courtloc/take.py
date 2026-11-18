@@ -14,7 +14,7 @@ from .camera import Lens, load_factory_conf
 
 CAMS = ("cam0", "cam1")
 REPO = Path(__file__).resolve().parents[3]
-CALIB_DIR = REPO / "tracking" / "calib"
+CALIB_DIR = Path(__import__("os").environ.get("COURTLOC_CALIB", REPO / "tracking" / "calib"))   # lens confs (SN<serial>.conf)
 
 
 def _times(path):
