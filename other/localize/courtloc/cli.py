@@ -236,7 +236,7 @@ def main(argv=None):
     s.add_argument("take")
     s.add_argument("--played", required=True, help="the live output directory")
     s.add_argument("--spots", help="the drops' spots in order, comma-separated (T, short_L, short_R, "
-                                   "box_L_back_inner, box_R_back_inner); default: the nearest")
+                                   "box_L/R_front_inner, box_L/R_back_inner); default: the nearest")
     s = sub.add_parser("label-packet", help="one self-contained .html of frames to hand-label (no repo "
                                             "needed to label), from a label-take")
     s.add_argument("take")

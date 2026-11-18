@@ -19,7 +19,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tracking"))
 from balltrack.court import LANDMARKS            # noqa: E402
 
-SPOTS = ("T", "short_L", "short_R", "box_L_back_inner", "box_R_back_inner")
+SPOTS = ("T", "short_L", "short_R", "box_L_front_inner", "box_R_front_inner", "box_L_back_inner", "box_R_back_inner")
 BOUNCE_Z = 0.12        # m: the ball's centre at a floor bounce (radius 2 cm, plus noise)
 MIN_HEIGHT = 0.4       # m: dropped from at least this high
 MIN_FALL = 12          # frames of the fall (~0.1 s)
