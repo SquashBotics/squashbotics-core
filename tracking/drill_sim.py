@@ -142,7 +142,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--n", type=int, default=100, help="drives")
     ap.add_argument("--every", type=int, default=3, help="frames per fit (= frames late)")
-    ap.add_argument("--baseline", type=float, default=0.295, help="m between the cameras")
+    ap.add_argument("--baseline", type=float, default=0.521, help="m between the cameras (SRB-1: 0.521, config rig.json)")
     ap.add_argument("--v-max", type=float, default=Robot.v_max)
     ap.add_argument("--a-max", type=float, default=Robot.a_max)
     ap.add_argument("--seed", type=int, default=0)
