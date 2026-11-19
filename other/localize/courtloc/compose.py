@@ -140,7 +140,7 @@ def compose(take, rig, nominal, crt, tracks, out, start_s, end_s, corners=True, 
                              VIDEO_FPS, (1920 + CourtPanel.W, 600))
     px = [deque(maxlen=TRAIL), deque(maxlen=TRAIL)]
     stats = {"frames": 0, "robot_ok": 0, "ball_in_both": 0, "ball_3d": 0, "ball_3d_measured": 0}
-    next_t, cur = None, None
+    next_t, cur, pred_path = None, None, None
     fh = open(out / "ball3d.csv", "w", newline="")
     w = csv.DictWriter(fh, FIELDS)
     w.writeheader()
@@ -184,10 +184,12 @@ def compose(take, rig, nominal, crt, tracks, out, start_s, end_s, corners=True, 
             panel.update_ball(t, X)
             if predictions is not None and not top_down:
                 cur = predictions.get(pair, cur if cur is not None and pair - cur.k <= PRED_KEEP else None)
-                panel.update_prediction(t, None if cur is None else prediction_view(cur, t, rec))
+                view = None if cur is None else prediction_view(cur, t, rec)
+                panel.update_prediction(t, view)
+                pred_path = None if view is None else view["path"]
             if next_t is None or t >= next_t:
                 writer.write(frame([a0, a1], lenses, rig, rec, crt, panel.image(rec),
-                                   ball_px=[list(px[0]), list(px[1])]))
+                                   ball_px=[list(px[0]), list(px[1])], pred_path=pred_path))
                 next_t = max((next_t or t) + 1 / VIDEO_FPS, t)
             if pair % 600 == 0:
                 log(f"pair {pair}: robot {'ok' if rec.ok else rec.flags}, ball 3D "

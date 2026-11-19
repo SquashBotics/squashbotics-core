@@ -19,10 +19,14 @@ def draw(img, lens, R, t, color, crt=None):
 BALL = (0, 215, 255)               # BGR yellow-orange
 
 
-def frame(imgs, lenses, rig, rec, crt=None, panel=None, ball_px=None):
+PRED_PX = (255, 60, 230)           # BGR magenta, as CourtPanel3D.PRED
+
+
+def frame(imgs, lenses, rig, rec, crt=None, panel=None, ball_px=None, pred_path=None):
     """One video frame: both camera views with the fitted lines, then `panel` (a CourtPanel
     image) if given. ball_px: per camera, the ball's recent pixel positions (oldest first; the
-    last is this frame's, or None if the ball isn't seen now)."""
+    last is this frame's, or None if the ball isn't seen now). pred_path: the predicted ball
+    path from now on (court-frame points), drawn into both views."""
     color = (0, 220, 0) if rec.ok else (0, 0, 255)
     tiles = []
     for k, (img, lens) in enumerate(zip(imgs, lenses)):
@@ -38,6 +42,13 @@ def frame(imgs, lenses, rig, rec, crt=None, panel=None, ball_px=None):
                 u, v = map(int, ball_px[k][-1])
                 cv2.circle(out, (u, v), 9, (0, 0, 0), 3, cv2.LINE_AA)
                 cv2.circle(out, (u, v), 9, BALL, 2, cv2.LINE_AA)
+        if pred_path is not None and len(pred_path) > 1 and rec.R is not None:
+            out = out.copy() if out is img else out
+            R, t = rig.cam(k, rec.R, rec.t_vec)
+            uv, ok = lens.project_cam(np.asarray(pred_path, float) @ R.T + t)
+            for i in range(len(uv) - 1):
+                if ok[i] and ok[i + 1]:
+                    cv2.line(out, tuple(map(int, uv[i])), tuple(map(int, uv[i + 1])), PRED_PX, 3, cv2.LINE_AA)
         tiles.append(out)
     out = np.hstack(tiles)
     txt = (f"pair {rec.pair}  t={rec.t:7.3f}s  {rec.mode}  rms={rec.rms_px:4.2f}px  "
