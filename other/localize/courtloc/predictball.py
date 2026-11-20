@@ -206,6 +206,9 @@ def predict_ball(take, played, params_from_paths, log=print, rescore=False, para
         else:
             preds = run(tracked, times, cams, params, progress=log, local=LOCAL, every=EVERY, delay=DELAY)
         pp.write_text(json.dumps({str(k): p.to_json() for k, p in preds.items()}))
+    n_early = sum(p.n_post == 0 for p in preds.values())
+    preds = {k: p for k, p in preds.items() if p.n_post > 0}   # the scores are of predictions off the wall (n_post 0: the engine's early, incoming-shot paths, drawn only)
+    log(f"{n_early} frames with an early (pre-wall) prediction")
     contact, n_contacts = contact_table(preds, fitted, cams)
     rows = horizon_table(preds, fitted, times)
     landing = score(preds, fitted, times)

@@ -64,6 +64,9 @@ LOCAL_MIN = 8           # ...at least this many, all after the last impact
 LOCAL_GATE = 0.30       # m: a restart further than this from the newest measured ball is a bad arc (stray frames)
 WALL_EARLY_S = 2 / 114  # the arc may say the wall is still this far ahead...
 WALL_LATE_S = 8 / 114   # ...or already this long ago (depth, so timing, is noisy at the wall)
+EARLY = __import__("os").environ.get("PREDICT_EARLY", "1") == "1"   # 1: also predict on the way IN, from just off the racket to the front wall
+EARLY_S = 0.12          # s of the newest frames for the incoming arc...
+EARLY_MIN = 5           # ...at least this many (~45 ms after the hit at 114 fps)
 
 
 def robust_arc(t, X, cams, g):
@@ -182,7 +185,39 @@ class Predictor:
                 return self._predict(frame)
         if not self.active and self._detect(frame):
             return self._predict(frame) if fit else None
+        if not self.active and EARLY and fit:
+            return self._early(frame)
         return None
+
+    def _early(self, frame):
+        """Before the front wall: the incoming shot's whole path, from a gravity arc through the
+        newest frames (all moving toward the front wall), propagated through the front-wall
+        bounce and on with the same bounce physics. Display only: n_post 0, so it is never
+        scored; the joint fit takes over once the ball comes off the wall."""
+        fs = [f for f in self.buf if f.t >= frame.t - EARLY_S]
+        if len(fs) < EARLY_MIN:
+            return None
+        t = np.array([f.t for f in fs])
+        X = np.array([f.X for f in fs])
+        g = self.params["g"]
+        with np.errstate(all="ignore"):
+            p0, v0, keep = robust_arc(t, X, _cams_at(self.cams, frame.k), g)
+        if not keep[-1] or keep.sum() < EARLY_MIN:
+            return None
+        tau, a = frame.t - t[0], np.array([0.0, 0.0, -g])
+        pn, vn = p0 + v0 * tau + 0.5 * a * tau ** 2, v0 + a * tau
+        if (not np.isfinite(pn).all() or vn[1] < MIN_VY or pn[1] >= WALL_Y
+                or np.linalg.norm(pn - np.asarray(frame.X, float)) > LOCAL_GATE):
+            return None                         # not heading in, already at the wall, or a bad arc
+        out = propagate(pn[None], vn[None], frame.t, self.params, horizon=HORIZON)
+        events = out["events"][0]
+        front = next((e for e in events if e["surface"] == "front"), None)
+        if front is None or not (0 <= front["X"][0] <= WIDTH and 0 < front["X"][2] < 5.0):
+            return None                         # misses the front wall: not a shot to it
+        floor = next((e for e in events if e["surface"] == "floor" and e["t"] > front["t"]), None)
+        landing = None if floor is None else {"X": floor["X"], "t": floor["t"], "sd_m": None, "sd_t": None}
+        return Prediction(frame.k, frame.t, 0, {"t": front["t"], "X": front["X"], "v": front["v_out"]},
+                          {"t": out["t"], "X": out["X"][0]}, events, landing, False, {"early": True})
 
     def _deviates(self, frame):
         X = self.pred.at(frame.t)
