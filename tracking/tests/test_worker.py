@@ -38,7 +38,7 @@ def test_the_process_publishes_the_landing():
     got = pp.poll() + pp.close(timeout=120)
     assert got, "nothing published"
     t_floor, X_floor = _truth_floor(r)
-    late = [d for k, d in got if d["landing"] is not None and k > 100]
+    late = [d for k, d in got if d["landing"] is not None and k > 100 and d["n_post"] > 0]   # (n_post 0: early, the next shot's incoming path)
     assert late
     assert np.linalg.norm(np.array(late[-1]["landing"]["X"]) - X_floor) < 0.15
     assert pp.report()["fits"] == len(got)

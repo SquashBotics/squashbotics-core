@@ -67,6 +67,7 @@ WALL_LATE_S = 8 / 114   # ...or already this long ago (depth, so timing, is nois
 EARLY = __import__("os").environ.get("PREDICT_EARLY", "1") == "1"   # 1: also predict on the way IN, from just off the racket to the front wall
 EARLY_S = 0.12          # s of the newest frames for the incoming arc...
 EARLY_MIN = 5           # ...at least this many (~45 ms after the hit at 114 fps)
+EARLY_REFIT = int(__import__("os").environ.get("PREDICT_EARLY_REFIT", 6))   # frames an early prediction is reused while the ball stays on it (refitting every frame: ~30x the time per in-flight frame)
 
 
 def robust_arc(t, X, cams, g):
@@ -139,7 +140,7 @@ class Prediction:
 
 
 class Predictor:
-    def __init__(self, cams, params, seed=0, local=False):
+    def __init__(self, cams, params, seed=0, local=False, early=None):
         """cams: {cam: Camera} (a parked rig) or camera.MovingCameras (a robot: each frame's
         pixels are fitted with that pair's own camera poses). local: mid-flight, restart the
         path from a gravity arc through just the newest frames, propagated with the same bounce
@@ -147,6 +148,7 @@ class Predictor:
         reaching back to the wall hit is biased, and the fresh local state predicts the next
         0.1-0.5 s about twice as well. With parked cameras (exact poses) the joint fit is better."""
         self.cams, self.params, self.local = cams, params, local
+        self.early_on = EARLY if early is None else early   # early: also the incoming shot's path (display only, n_post 0)
         self.buf = []
         self.rng = np.random.default_rng(seed)
         self.last_wall = -np.inf
@@ -157,6 +159,7 @@ class Predictor:
             self.last_wall = -np.inf            # died at once: that wall hit may be detected again
         self.active, self.pred, self.miss, self.pre, self.post, self.impacts = False, None, 0, [], [], []
         self.tries = 0                          # fits tried since the detection (fit=False frames: none)
+        self.early, self.early_age = None, 0    # the last early prediction and frames since it was fitted
 
     # --- frames ---------------------------------------------------------------------------
     def update(self, k, frame, fit=True):
@@ -185,7 +188,7 @@ class Predictor:
                 return self._predict(frame)
         if not self.active and self._detect(frame):
             return self._predict(frame) if fit else None
-        if not self.active and EARLY and fit:
+        if not self.active and self.early_on and fit:
             return self._early(frame)
         return None
 
@@ -193,7 +196,18 @@ class Predictor:
         """Before the front wall: the incoming shot's whole path, from a gravity arc through the
         newest frames (all moving toward the front wall), propagated through the front-wall
         bounce and on with the same bounce physics. Display only: n_post 0, so it is never
-        scored; the joint fit takes over once the ball comes off the wall."""
+        scored; the joint fit takes over once the ball comes off the wall. Reused for up to
+        EARLY_REFIT frames while the newest ball stays within LOCAL_GATE of its path."""
+        p = self.early
+        if p is not None and self.early_age < EARLY_REFIT and frame.t < p.wall["t"]:
+            X = p.at(frame.t)
+            if np.isfinite(X).all() and np.linalg.norm(X - np.asarray(frame.X, float)) <= LOCAL_GATE:
+                self.early_age += 1
+                return p
+        self.early, self.early_age = self._early_fit(frame), 0
+        return self.early
+
+    def _early_fit(self, frame):
         fs = [f for f in self.buf if f.t >= frame.t - EARLY_S]
         if len(fs) < EARLY_MIN:
             return None

@@ -104,7 +104,8 @@ if _nb is not None:
                 for r in range(B):
                     if not (live[r] and sign * (pn[r, axis] - plane) > 0 and sign * vn[r, axis] > 0):
                         continue
-                    f = (plane - p[r, axis]) / (pn[r, axis] - p[r, axis])
+                    dn = pn[r, axis] - p[r, axis]
+                    f = min(max((plane - p[r, axis]) / dn, 0.0), 1.0) if dn != 0 else 0.0   # (a row starting beyond the plane: hit at once)
                     xh = p[r] + f * (pn[r] - p[r])
                     vh = v[r] + f * (vn[r] - v[r])
                     xh[axis] = plane
@@ -183,7 +184,8 @@ def propagate(p, v, t0, params, horizon=2.0, dt=0.005):
         for name, (axis, plane, sign, group) in SURFACES.items():
             hit = live & (sign * (pn[:, axis] - plane) > 0) & (sign * vn[:, axis] > 0)
             for r in np.nonzero(hit)[0]:
-                f = (plane - p[r, axis]) / (pn[r, axis] - p[r, axis])
+                dn = pn[r, axis] - p[r, axis]
+                f = min(max((plane - p[r, axis]) / dn, 0.0), 1.0) if dn != 0 else 0.0   # (a row starting beyond the plane: hit at once)
                 xh, vh = p[r] + f * (pn[r] - p[r]), v[r] + f * (vn[r] - v[r])
                 xh[axis] = plane
                 e, grip = float(restitution(params[group], np.linalg.norm(vh))), params[group]["grip"]
