@@ -260,7 +260,12 @@ def _refine_chain(chain, obs, cams, g, kd, free_gk):
         if len(model.obs.t) < 3 * len(model.x0):
             return dict(fallback, why="few_obs")
     else:
-        return dict(fallback, why="unstable")     # still changing after every round
+        # Still editing after every round (surfaces cycling through labellings it never repeats):
+        # the last labelling's fit is judged like any other rather than the whole chain falling back.
+        res = solve(model.residuals, model.x0, f_scale=PX, n_exact=model.n_exact)
+        if not res.ok:
+            return dict(fallback, why="unstable")
+        out = _result(cur, model, res.x, res)
     px1 = _pass1_px(chain, model, g, kd)
     px2 = float(np.median(_px_errors(model, res.x)))
     # The fit minimises a robust loss, not the median: a median a little above pass 1's is
