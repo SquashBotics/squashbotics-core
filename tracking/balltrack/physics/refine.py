@@ -16,6 +16,7 @@ A chain whose fit fails or ends worse than pass 1 in median pixel error keeps pa
 g and k are shared by a whole segment: each chain with enough data is fitted with them free,
 the values are pooled by inverse variance, and every chain is refitted with them fixed.
 """
+import os
 from dataclasses import dataclass
 
 import numpy as np
@@ -33,6 +34,9 @@ MIN_OBS_GK = 60            # observations for a chain to help estimate g and k
 MIN_FLIGHT_S = 0.035       # s: half pass 1's shortest flight
 MAX_EDITS = 3
 PX_WORSE_REL, PX_WORSE_ABS = 1.15, 0.1   # pass 2 kept unless its median px is worse than this
+# ... or unless it is above this many px (0: off). For fit labels: a joined chain under 1 px is a
+# sound label even where the unjoined arcs fit a little closer.
+PX_OK_ABS = float(os.environ.get("BALLTRACK_PX_OK", "0"))
 
 
 @dataclass
@@ -270,7 +274,7 @@ def _refine_chain(chain, obs, cams, g, kd, free_gk):
     px2 = float(np.median(_px_errors(model, res.x)))
     # The fit minimises a robust loss, not the median: a median a little above pass 1's is
     # normal for a sound fit (rejecting it threw whole rallies away on 0.70 -> 0.71 px).
-    if not np.isfinite(px2) or px2 > max(PX_WORSE_REL * px1, px1 + PX_WORSE_ABS):
+    if not np.isfinite(px2) or (px2 > max(PX_WORSE_REL * px1, px1 + PX_WORSE_ABS) and not px2 <= PX_OK_ABS):
         return dict(fallback, why=f"worse {px1:.2f}->{px2:.2f}")
     return dict(out, px_median=px2, px_median_pass1=px1, ok=True)
 
