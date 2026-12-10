@@ -57,7 +57,10 @@ class NetDetector:
         d = torch.load(path, map_location="cpu", weights_only=True)
         self.model = BallUNet(width=d["width"])
         self.model.load_state_dict(d["state"])
-        self.device = device or ("mps" if torch.backends.mps.is_available() else "cpu")
+        # the Jetson's GPU is "cuda": without it the live tracker ran the net on the CPU there
+        self.device = (device or __import__("os").environ.get("BALLTRACK_DEVICE")
+                       or ("cuda" if torch.cuda.is_available()
+                           else "mps" if torch.backends.mps.is_available() else "cpu"))
         self.model.to(self.device).eval()
         self.thr = float(d.get("thr", THRESH))
 
