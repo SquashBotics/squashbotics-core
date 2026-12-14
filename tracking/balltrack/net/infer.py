@@ -1,4 +1,6 @@
 """Run the ball heatmap network on full frames and read out ball candidates."""
+from pathlib import Path
+
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -52,15 +54,52 @@ def peaks(heat, k=5, thr=THRESH, nms=NMS):
     return out
 
 
+class OrtModel:
+    """An exported detector (balltrack.net.export) run by onnxruntime, called like the torch
+    model: (B, 6, h, w) tensor in, (B, 1, h, w) logits out on the input's device. Providers: env
+    BALLTRACK_ORT_PROVIDERS (comma-separated, e.g. "CPUExecutionProvider"), default TensorRT
+    (fp16, its engines cached next to the .onnx), CUDA, CPU, whichever this onnxruntime has."""
+
+    def __init__(self, path):
+        import os
+        import onnxruntime as ort
+        have = ort.get_available_providers()
+        want = os.environ.get("BALLTRACK_ORT_PROVIDERS")
+        want = want.split(",") if want else ["TensorrtExecutionProvider", "CUDAExecutionProvider", "CPUExecutionProvider"]
+        cache = str(Path(path).with_suffix("")) + "_trt"
+        opts = {"TensorrtExecutionProvider": {"trt_fp16_enable": True, "trt_engine_cache_enable": True,
+                                              "trt_engine_cache_path": cache}}
+        provs = [(p, opts[p]) if p in opts else p for p in want if p in have]
+        self.session = ort.InferenceSession(str(path), providers=provs or ["CPUExecutionProvider"])
+        self.meta = self.session.get_modelmeta().custom_metadata_map
+
+    def __call__(self, x):
+        out = self.session.run(None, {"x": x.detach().float().cpu().numpy()})[0]
+        return torch.from_numpy(out).to(x.device)
+
+    def half(self):          # (the precision is the provider's: TensorRT's fp16 flag)
+        return self
+
+    def to(self, *_):
+        return self
+
+    def eval(self):
+        return self
+
+
 class NetDetector:
     def __init__(self, path, device=None):
-        d = torch.load(path, map_location="cpu", weights_only=True)
-        self.model = BallUNet(width=d["width"])
-        self.model.load_state_dict(d["state"])
         # the Jetson's GPU is "cuda": without it the live tracker ran the net on the CPU there
         self.device = (device or __import__("os").environ.get("BALLTRACK_DEVICE")
                        or ("cuda" if torch.cuda.is_available()
                            else "mps" if torch.backends.mps.is_available() else "cpu"))
+        if str(path).endswith(".onnx"):
+            self.model = OrtModel(path)
+            self.thr = float(self.model.meta.get("thr", THRESH))
+            return
+        d = torch.load(path, map_location="cpu", weights_only=True)
+        self.model = BallUNet(width=d["width"])
+        self.model.load_state_dict(d["state"])
         self.model.to(self.device).eval()
         self.thr = float(d.get("thr", THRESH))
 
