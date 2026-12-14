@@ -5,6 +5,11 @@ description = "SRB-1 court-line localizer: robot pose from the painted squash-co
 requires-python = ">=3.12"
 dependencies = ["numpy>=2.0", "opencv-python-headless>=4.10"]
 
+[project.optional-dependencies]
+# the fit's line search and sample selection compiled (courtloc/_fastsearch.py: the same numbers,
+# about half the time per fit); without it the plain numpy path runs
+fast = ["numba>=0.60"]
+
 [dependency-groups]
 dev = ["pytest>=8"]
 

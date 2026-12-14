@@ -88,6 +88,9 @@ class Fit:
         return self.n_inliers - 2 * (self.n_samples - self.n_inliers)
 
 
+_FAST = __import__("os").environ.get("COURTLOC_FAST_SEARCH", "1") == "1"   # the numba kernel (_fastsearch), if installed
+
+
 def _project(view, R, t, m, idx=None):
     P = m.P if idx is None else m.P[idx]
     Xc = P @ R.T + t
@@ -102,6 +105,14 @@ def _project(view, R, t, m, idx=None):
 def _samples(view, R, t, m):
     """Indices into the model's samples of visible ones, about SPACING_PX apart in the image,
     plus their pixel positions and unit image normals."""
+    if _FAST:
+        from . import _fastsearch
+        if _fastsearch.njit is not None:
+            return _fastsearch.samples(view, R, t, m, SPACING_PX, MIN_PER_LINE)
+    return _samples_np(view, R, t, m)
+
+
+def _samples_np(view, R, t, m):
     uv, ok = _project(view, R, t, m)
     idx = np.flatnonzero(ok)
     if len(idx) == 0:
@@ -148,6 +159,14 @@ def _search(view, uv, normal, radius, edge=None):
 
 
 def _search_kind(view, uv, normal, radius, is_edge):
+    if _FAST:
+        from . import _fastsearch
+        if _fastsearch.njit is not None:
+            return _fastsearch.search_kind(view, uv, normal, radius, is_edge, ALONG, MARGIN_PX, MIN_PEAK, MIN_EDGE)
+    return _search_kind_np(view, uv, normal, radius, is_edge)
+
+
+def _search_kind_np(view, uv, normal, radius, is_edge):
     s = np.arange(-radius - MARGIN_PX, radius + MARGIN_PX + 1, dtype=np.float32)
     a = np.array(ALONG, dtype=np.float32)
     tang = np.stack([normal[:, 1], -normal[:, 0]], 1).astype(np.float32)
