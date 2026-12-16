@@ -70,7 +70,16 @@ class OrtModel:
         opts = {"TensorrtExecutionProvider": {"trt_fp16_enable": True, "trt_engine_cache_enable": True,
                                               "trt_engine_cache_path": cache}}
         provs = [(p, opts[p]) if p in opts else p for p in want if p in have]
-        self.session = ort.InferenceSession(str(path), providers=provs or ["CPUExecutionProvider"])
+        # Its CPU threads: env BALLTRACK_ORT_THREADS, else OMP_NUM_THREADS, else onnxruntime's
+        # default (one per core, spinning while idle: beside the localizer and other processes
+        # that oversubscribes the cores; 4 runs on 4 cores went ~10x slower).
+        so = ort.SessionOptions()
+        n = os.environ.get("BALLTRACK_ORT_THREADS") or os.environ.get("OMP_NUM_THREADS")
+        if n:
+            so.intra_op_num_threads = int(n)
+            so.inter_op_num_threads = 1
+            so.add_session_config_entry("session.intra_op.allow_spinning", "0")
+        self.session = ort.InferenceSession(str(path), so, providers=provs or ["CPUExecutionProvider"])
         self.meta = self.session.get_modelmeta().custom_metadata_map
 
     def __call__(self, x):
