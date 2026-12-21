@@ -1,0 +1,70 @@
+{
+ "take": "milo_drops",
+ "serials": [
+  "307897933",
+  "305972320"
+ ],
+ "rig": {
+  "R": [
+   [
+    [
+     1.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     1.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     1.0
+    ]
+   ],
+   [
+    [
+     0.9996140058400476,
+     0.015384878869190191,
+     0.02313319758685117
+    ],
+    [
+     -0.015354934294419514,
+     0.9998810232277977,
+     -0.001471523613564646
+    ],
+    [
+     -0.023153084486219846,
+     0.0011157468850777476,
+     0.9997313087963492
+    ]
+   ]
+  ],
+  "t": [
+   [
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    -0.5262671669051122,
+    0.0068374579173402505,
+    -0.009503874600106599
+   ]
+  ],
+  "baseline_m": 0.5263973835663689
+ },
+ "nominal": {
+  "height": 0.6239813797858438,
+  "pitch": -0.7172629703478233,
+  "roll": -0.2219235175730863
+ },
+ "stats": {
+  "frames": 2991,
+  "baseline_m": 0.5263973835663689,
+  "baseline_std_m": 0.0041158950622089,
+  "rotation_spread_deg": 0.018077260585753915
+ },
+ "measured": "calib-rig on the 2026-11-06 Milo take (every 30th pair, 2991 frames, regulation court config/2026-10-16): baseline 52.64 cm (Oct 16: 52.10), pitch -0.72 (Oct -0.88), roll -0.22 (Oct -0.56): the rig shifted between the dates. On the drops stretch vs the Oct rig: drops 9.8 -> 7.2 cm median from their spots, the falls' g 9.53 -> 9.65, physics-fit pixel error 0.71 -> 0.50 px median. Replaces rig_scaled_1.025.json (a scale fudge that also broke October)."
+}

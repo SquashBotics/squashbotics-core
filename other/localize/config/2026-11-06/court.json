@@ -1,0 +1,47 @@
+{
+ "takes": [
+  "2026-10-16_17-56-57",
+  "2026-10-16_17-59-02"
+ ],
+ "frames": 80,
+ "offsets_m": {
+  "front_out": 0.0029653952990917293,
+  "service": 0.02377033894635832,
+  "tin": -0.021100452353305245,
+  "side_out_left": 0.021771444307974088,
+  "side_out_right": 0.010663387154339874,
+  "back_out": 0.05587606682804042,
+  "short": 0.013007686410179995,
+  "half": 0.0008625796338577953,
+  "box_left_inner": 0.036234571632334615,
+  "box_left_back": 0.05082219677523271,
+  "box_right_inner": -0.036234571632334615,
+  "box_right_back": 0.05082219677523271,
+  "corner_front_left": 0.007631887249003775,
+  "corner_front_right": -0.003092007920355958,
+  "corner_back_left": -0.028768297019338984,
+  "corner_back_right": -0.028173247057892235
+ },
+ "mirrored_from": {
+  "box_left_inner": "box_right_inner",
+  "box_left_back": "box_right_back"
+ },
+ "samples": {
+  "front_out": 4229,
+  "service": 4232,
+  "tin": 4287,
+  "side_out_left": 2583,
+  "side_out_right": 1825,
+  "back_out": 1581,
+  "short": 7119,
+  "half": 2172,
+  "box_left_inner": 333,
+  "box_left_back": 0,
+  "box_right_inner": 1552,
+  "box_right_back": 2663,
+  "corner_front_left": 294,
+  "corner_front_right": 281,
+  "corner_back_left": 255,
+  "corner_back_right": 391
+ }
+}

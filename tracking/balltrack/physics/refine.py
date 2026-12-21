@@ -16,6 +16,7 @@ A chain whose fit fails or ends worse than pass 1 in median pixel error keeps pa
 g and k are shared by a whole segment: each chain with enough data is fitted with them free,
 the values are pooled by inverse variance, and every chain is refitted with them fixed.
 """
+import os
 from dataclasses import dataclass
 
 import numpy as np
@@ -32,6 +33,10 @@ SLACK = 0.03               # s: observations this far outside a flight may still
 MIN_OBS_GK = 60            # observations for a chain to help estimate g and k
 MIN_FLIGHT_S = 0.035       # s: half pass 1's shortest flight
 MAX_EDITS = 3
+PX_WORSE_REL, PX_WORSE_ABS = 1.15, 0.1   # pass 2 kept unless its median px is worse than this
+# ... or unless it is above this many px (0: off). For fit labels: a joined chain under 1 px is a
+# sound label even where the unjoined arcs fit a little closer.
+PX_OK_ABS = float(os.environ.get("BALLTRACK_PX_OK", "0"))
 
 
 @dataclass
@@ -123,14 +128,24 @@ class _Chain:
         return p0, v0, taus, vouts, g, kd
 
     def starts(self, X):
-        """Per flight: (start time (B,), start position (B, 3), start velocity (B, 3))."""
+        """Per flight: (start time (B,), start position (B, 3), start velocity (B, 3)). The
+        velocities into each impact are kept in self.v_in for the same X (see incoming)."""
+        if getattr(self, "_starts_X", None) is X:
+            return self._starts
         p0, v0, taus, vouts, g, kd = self.unpack(X)
-        out = [(np.full(len(X), self.T0), p0, v0)]
+        out, v_in = [(np.full(len(X), self.T0), p0, v0)], []
         for j in range(taus.shape[1]):
             t, p, v = out[-1]
-            pj = simulate_each(p, v, (taus[:, j] - t)[:, None], g, kd)[0][:, 0]
-            out.append((taus[:, j], pj, vouts[:, j]))
+            pj, vj = simulate_each(p, v, (taus[:, j] - t)[:, None], g, kd)
+            out.append((taus[:, j], pj[:, 0], vouts[:, j]))
+            v_in.append(vj[:, 0])
+        self._starts_X, self._starts, self._v_in = X, (out, g, kd), v_in
         return out, g, kd
+
+    def incoming(self, X):
+        """Per impact: the velocity (B, 3) into it."""
+        self.starts(X)
+        return self._v_in
 
     def positions(self, X):
         st, g, kd = self.starts(X)
@@ -154,7 +169,9 @@ class _Chain:
         uv = np.empty(pos.shape[:2] + (2,))
         for ci, c in enumerate(CAMS):
             m = self.obs.cam == ci
-            if m.any():
+            if m.any() and hasattr(self.cams, "project_obs"):          # moving: each its own pair's
+                uv[:, m] = self.cams.project_obs(c, pos[:, m], self.obs.k[m])
+            elif m.any():
                 uv[:, m] = self.cams[c].project(pos[:, m].reshape(-1, 3)).reshape(len(pos), -1, 2)
         return uv
 
@@ -222,29 +239,43 @@ def _refine_chain(chain, obs, cams, g, kd, free_gk):
     px1 = _pass1_px(chain, model, g, kd) if len(model.obs.t) else np.inf
     fallback = dict(chain, g=g, k=kd, cov_gk=None, px_median=px1, px_median_pass1=px1, ok=False)
     if len(model.obs.t) < 3 * len(model.x0):
-        return fallback
+        return dict(fallback, why="few_obs")
     cur, edits = chain, 0
+    tried = {tuple(model.surfaces)}
     for _ in range(MAX_EDITS + 2):
         res = solve(model.residuals, model.x0, f_scale=PX, n_exact=model.n_exact)
         if not res.ok:
-            return fallback
+            return dict(fallback, why="solve")
         out = _result(cur, model, res.x, res)
         shorter = drop_short(out) if edits < MAX_EDITS else None
         if shorter is not None:
             cur, edits = shorter, edits + 1
         elif [imp["surface"] for imp in out["impacts"]] != model.surfaces:
+            new = tuple(imp["surface"] for imp in out["impacts"])
+            if new in tried:
+                # An impact flips between surfaces it is equally near (a corner): this
+                # labelling's fit stands rather than the whole chain falling back.
+                break
+            tried.add(new)
             cur = dict(cur, impacts=[dict(a, surface=b["surface"]) for a, b in zip(cur["impacts"], out["impacts"])])
         else:
             break
         model = _Chain(cur, obs, cams, g, kd, free_gk, [imp["surface"] for imp in cur["impacts"]])
         if len(model.obs.t) < 3 * len(model.x0):
-            return fallback
+            return dict(fallback, why="few_obs")
     else:
-        return fallback                           # still changing after every round: unstable
+        # Still editing after every round (surfaces cycling through labellings it never repeats):
+        # the last labelling's fit is judged like any other rather than the whole chain falling back.
+        res = solve(model.residuals, model.x0, f_scale=PX, n_exact=model.n_exact)
+        if not res.ok:
+            return dict(fallback, why="unstable")
+        out = _result(cur, model, res.x, res)
     px1 = _pass1_px(chain, model, g, kd)
     px2 = float(np.median(_px_errors(model, res.x)))
-    if not np.isfinite(px2) or px2 > px1:
-        return fallback
+    # The fit minimises a robust loss, not the median: a median a little above pass 1's is
+    # normal for a sound fit (rejecting it threw whole rallies away on 0.70 -> 0.71 px).
+    if not np.isfinite(px2) or (px2 > max(PX_WORSE_REL * px1, px1 + PX_WORSE_ABS) and not px2 <= PX_OK_ABS):
+        return dict(fallback, why=f"worse {px1:.2f}->{px2:.2f}")
     return dict(out, px_median=px2, px_median_pass1=px1, ok=True)
 
 

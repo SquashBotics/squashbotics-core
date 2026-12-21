@@ -24,7 +24,8 @@ def setup():
 def test_run_is_causal_and_one_entry_per_predicting_frame(setup):
     r, preds, _ = setup
     assert preds and all(p.k == k and p.t_made <= r["t"][k] + 1e-9 for k, p in preds.items())
-    assert min(preds) > 46                                   # nothing before the front wall
+    assert min(k for k, p in preds.items() if p.n_post > 0) > 46   # nothing scored before the front wall
+    assert not any(46 < k < 170 for k, p in preds.items() if p.n_post == 0)   # early (incoming-shot) paths: not during the rebound
 
 
 def test_score_table_rows_and_accuracy(setup):

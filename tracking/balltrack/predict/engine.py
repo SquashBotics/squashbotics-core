@@ -26,11 +26,13 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from ..court import LENGTH, WIDTH
-from ..physics.flight import BALL_R, simulate, simulate_each
+from ..physics.flight import BALL_R, simulate
 from ..physics.impacts import PLANES
 from ..physics.lsq import solve
+from ..physics.fit import _cams_at
 from ..physics.refine import Obs, _Chain
 from ..physics.segment import OUTLIER, _parabola, whiteners
+from .params import restitution
 from .propagate import propagate
 
 CAMS = ("cam0", "cam1")
@@ -44,16 +46,28 @@ DEVIATE_PX = 30.0     # observed vs predicted, px, in either camera (a different
 DEVIATE_HELD_PX = 60.0  # the same once the prediction is held past a predicted bounce
 CHECK_FROM = 3        # frames after the wall before disagreement can end a prediction
 MIN_POST = 2          # frames after the fitted wall moment before a prediction is published
-MAX_WAIT = 15         # frames after a detection without any usable prediction: give up
-N_DRAWS = 64
+MAX_WAIT = 15         # fits tried after a detection without any usable prediction: give up (or 3x this many frames)
+N_DRAWS = int(__import__("os").environ.get("PREDICT_DRAWS", 64))
+FIT_TOL = float(__import__("os").environ.get("PREDICT_FIT_TOL", 1e-6))   # relative cost change to stop the per-frame fit (1e-10: 1.5x the time, same paths; iteration caps of 2-4 break paths)
+FIT_ITER = int(__import__("os").environ.get("PREDICT_FIT_ITER", 100))
+FIT_ITER_EARLY = int(__import__("os").environ.get("PREDICT_FIT_ITER_EARLY", 8))   # in the first EARLY_POST frames after the wall the fit is ill-posed (depth along the line of sight): left to run (~24 iterations, up to 78) it often runs off and is rejected
+EARLY_POST = int(__import__("os").environ.get("PREDICT_EARLY_POST", 20))   # (10: the fits just after it took 31 ms on average vs 26, and 7 fewer shots got a prediction at 200-300 s)
 HORIZON = 2.0         # s of path from the wall
-PRIOR_N = (0.15, 0.5)   # prior spread of the rebound into the wall: 15% of the speed in + 0.5 m/s
-PRIOR_T = (0.3, 1.0)    # ...and along it: 30% + 1 m/s
+PRIOR_N = tuple(float(x) for x in __import__("os").environ.get("PREDICT_PRIOR_N", "0.08,0.3").split(","))   # prior spread of the rebound into the wall: 8% of the speed in + 0.3 m/s (measured: ~7% robust)
+PRIOR_T = tuple(float(x) for x in __import__("os").environ.get("PREDICT_PRIOR_T", "0.15,0.5").split(","))   # ...and along it: 15% + 0.5 m/s (measured grip: ~5% robust, 9% sd)
+PX_SIGMA = float(__import__("os").environ.get("PREDICT_PX_SIGMA", 3.0))   # px: a pixel's noise against the priors (a moving robot's predicted poses: ~3 px p95, smooth from frame to frame)
 BOUNCE_SEEN_S = 3 / 114  # a predicted bounce joins the fit once the ball is this far past it
 MAX_BOUNCES = 3          # bounces after the front wall that join the fit; then the prediction is held
 GROUP = {"front": "front", "left": "side", "right": "side", "back": "back", "floor": "floor"}
+LOCAL_S = 0.15          # s of the newest tracked frames for the local restart (mid-flight)...
+LOCAL_MIN = 8           # ...at least this many, all after the last impact
+LOCAL_GATE = 0.30       # m: a restart further than this from the newest measured ball is a bad arc (stray frames)
 WALL_EARLY_S = 2 / 114  # the arc may say the wall is still this far ahead...
 WALL_LATE_S = 8 / 114   # ...or already this long ago (depth, so timing, is noisy at the wall)
+EARLY = __import__("os").environ.get("PREDICT_EARLY", "1") == "1"   # 1: also predict on the way IN, from just off the racket to the front wall
+EARLY_S = 0.12          # s of the newest frames for the incoming arc...
+EARLY_MIN = 5           # ...at least this many (~45 ms after the hit at 114 fps)
+EARLY_REFIT = int(__import__("os").environ.get("PREDICT_EARLY_REFIT", 6))   # frames an early prediction is reused while the ball stays on it (refitting every frame: ~30x the time per in-flight frame)
 
 
 def robust_arc(t, X, cams, g):
@@ -126,8 +140,15 @@ class Prediction:
 
 
 class Predictor:
-    def __init__(self, cams, params, seed=0):
-        self.cams, self.params = cams, params
+    def __init__(self, cams, params, seed=0, local=False, early=None):
+        """cams: {cam: Camera} (a parked rig) or camera.MovingCameras (a robot: each frame's
+        pixels are fitted with that pair's own camera poses). local: mid-flight, restart the
+        path from a gravity arc through just the newest frames, propagated with the same bounce
+        physics. For a moving robot: each frame's pose has its own error, so the joint fit
+        reaching back to the wall hit is biased, and the fresh local state predicts the next
+        0.1-0.5 s about twice as well. With parked cameras (exact poses) the joint fit is better."""
+        self.cams, self.params, self.local = cams, params, local
+        self.early_on = EARLY if early is None else early   # early: also the incoming shot's path (display only, n_post 0)
         self.buf = []
         self.rng = np.random.default_rng(seed)
         self.last_wall = -np.inf
@@ -137,9 +158,12 @@ class Predictor:
         if getattr(self, "active", False) and (self.pred is None or self.pred.n_post < CHECK_FROM + 2):
             self.last_wall = -np.inf            # died at once: that wall hit may be detected again
         self.active, self.pred, self.miss, self.pre, self.post, self.impacts = False, None, 0, [], [], []
+        self.tries = 0                          # fits tried since the detection (fit=False frames: none)
+        self.early, self.early_age = None, 0    # the last early prediction and frames since it was fitted
 
     # --- frames ---------------------------------------------------------------------------
-    def update(self, k, frame):
+    def update(self, k, frame, fit=True):
+        """fit=False: take the frame (buffers, checks) without refitting; returns the last prediction."""
         if frame is None:
             self.miss += 1
             if self.active and self.miss > MAX_MISS:
@@ -152,21 +176,70 @@ class Predictor:
                 self._reset()
             elif self.pred is not None and frame.t > self.pred.path["t"][np.isfinite(self.pred.path["X"][:, 0])][-1]:
                 self._reset()                                   # its path is over
-            elif self.pred is None and len(self.post) >= MAX_WAIT:
+            elif self.pred is not None and frame.t > self.pred.wall["t"] + HORIZON:
+                self._reset()                                   # past the horizon (a rolling ball must not keep it alive)
+            elif self.pred is None and (self.tries >= MAX_WAIT or len(self.post) >= 3 * MAX_WAIT):
                 self._reset()                                   # detected, but nothing usable came of it
             else:
                 self.post.append(frame)
+                if not fit:
+                    return self.pred
+                self.tries += 1                                 # (fitting every frame: = len(post))
                 return self._predict(frame)
         if not self.active and self._detect(frame):
-            return self._predict(frame)
+            return self._predict(frame) if fit else None
+        if not self.active and self.early_on and fit:
+            return self._early(frame)
         return None
+
+    def _early(self, frame):
+        """Before the front wall: the incoming shot's whole path, from a gravity arc through the
+        newest frames (all moving toward the front wall), propagated through the front-wall
+        bounce and on with the same bounce physics. Display only: n_post 0, so it is never
+        scored; the joint fit takes over once the ball comes off the wall. Reused for up to
+        EARLY_REFIT frames while the newest ball stays within LOCAL_GATE of its path."""
+        p = self.early
+        if p is not None and self.early_age < EARLY_REFIT and frame.t < p.wall["t"]:
+            X = p.at(frame.t)
+            if np.isfinite(X).all() and np.linalg.norm(X - np.asarray(frame.X, float)) <= LOCAL_GATE:
+                self.early_age += 1
+                return p
+        self.early, self.early_age = self._early_fit(frame), 0
+        return self.early
+
+    def _early_fit(self, frame):
+        fs = [f for f in self.buf if f.t >= frame.t - EARLY_S]
+        if len(fs) < EARLY_MIN:
+            return None
+        t = np.array([f.t for f in fs])
+        X = np.array([f.X for f in fs])
+        g = self.params["g"]
+        with np.errstate(all="ignore"):
+            p0, v0, keep = robust_arc(t, X, _cams_at(self.cams, frame.k), g)
+        if not keep[-1] or keep.sum() < EARLY_MIN:
+            return None
+        tau, a = frame.t - t[0], np.array([0.0, 0.0, -g])
+        pn, vn = p0 + v0 * tau + 0.5 * a * tau ** 2, v0 + a * tau
+        if (not np.isfinite(pn).all() or vn[1] < MIN_VY or pn[1] >= WALL_Y
+                or np.linalg.norm(pn - np.asarray(frame.X, float)) > LOCAL_GATE):
+            return None                         # not heading in, already at the wall, or a bad arc
+        out = propagate(pn[None], vn[None], frame.t, self.params, horizon=HORIZON)
+        events = out["events"][0]
+        front = next((e for e in events if e["surface"] == "front"), None)
+        if front is None or not (0 <= front["X"][0] <= WIDTH and 0 < front["X"][2] < 5.0):
+            return None                         # misses the front wall: not a shot to it
+        floor = next((e for e in events if e["surface"] == "floor" and e["t"] > front["t"]), None)
+        landing = None if floor is None else {"X": floor["X"], "t": floor["t"], "sd_m": None, "sd_t": None}
+        return Prediction(frame.k, frame.t, 0, {"t": front["t"], "X": front["X"], "v": front["v_out"]},
+                          {"t": out["t"], "X": out["X"][0]}, events, landing, False, {"early": True})
 
     def _deviates(self, frame):
         X = self.pred.at(frame.t)
         if not np.isfinite(X).all():
             return False
         lim = DEVIATE_HELD_PX if self.pred.held else DEVIATE_PX
-        return any(np.linalg.norm(self.cams[c].project(X[None])[0] - np.asarray(frame.uv[c])) > lim for c in CAMS)
+        cams = _cams_at(self.cams, frame.k)
+        return any(np.linalg.norm(cams[c].project(X[None])[0] - np.asarray(frame.uv[c])) > lim for c in CAMS)
 
     # --- wall detection -------------------------------------------------------------------
     def _detect(self, frame):
@@ -180,7 +253,7 @@ class Predictor:
             return False
         t = np.array([f.t for f in pre])
         X = np.array([f.X for f in pre])
-        p0, v0, keep = robust_arc(t, X, self.cams, self.params["g"])
+        p0, v0, keep = robust_arc(t, X, _cams_at(self.cams, frame.k), self.params["g"])
         if v0[1] < MIN_VY or keep.sum() < MIN_PRE or not keep[-1]:
             return False
         tau = t[0] + (WALL_Y - p0[1]) / v0[1]
@@ -195,7 +268,8 @@ class Predictor:
         self.pre_fit = (t[0], p0, v0)
         vw = v0 + a * (tau - t[0])
         f = self.params["front"]
-        self.impacts = [("front", tau, [f["grip"] * vw[0], -f["e"] * vw[1], f["grip"] * vw[2]])]
+        e = float(restitution(f, np.linalg.norm(vw)))
+        self.impacts = [("front", tau, [f["grip"] * vw[0], -e * vw[1], f["grip"] * vw[2]])]
         self.last_wall = tau
         return True
 
@@ -229,7 +303,7 @@ class Predictor:
     def _predict(self, frame):
         nxt = self._seen_bounce(frame)
         if nxt is not None:
-            if len(self.impacts) > MAX_BOUNCES:
+            if len(self.impacts) > MAX_BOUNCES or nxt["surface"] == "front":   # (front again: a new shot)
                 self.pred = Prediction(**{**self.pred.__dict__, "k": frame.k, "t_made": frame.t, "held": True})
                 return self.pred
             self.impacts.append((nxt["surface"], nxt["t"], nxt["v_out"]))
@@ -237,11 +311,24 @@ class Predictor:
         with np.errstate(all="ignore"):
             model = _Chain(self._chain(frame.t), self._obs(self.pre + self.post), self.cams, g, kd, False,
                            [s for s, _, _ in self.impacts])
-            fun = lambda X: np.hstack([model.residuals(X), self._bounce_prior(X, model)])
-            res = solve(fun, model.x0, f_scale=1.0, n_exact=model.n_exact + 3 * len(self.impacts))
+            npx = 2 * len(model.obs.t)
+
+            def fun(X):
+                r = model.residuals(X)
+                r[:, :npx] /= PX_SIGMA                    # (the plane terms after them stay exact)
+                return np.hstack([r, self._bounce_prior(X, model)])
+            res = solve(fun, model.x0, f_scale=1.0, n_exact=model.n_exact + 3 * len(self.impacts),
+                        tol=FIT_TOL, max_iter=FIT_ITER_EARLY if len(self.post) < EARLY_POST else FIT_ITER)
             if not res.ok:
                 return self.pred
-            X = np.vstack([res.x, self._draws(res)])
+            taus = model.unpack(res.x[None])[2][0]
+            if not np.isfinite(taus).all() or (taus > frame.t + BOUNCE_SEEN_S).any():
+                return self.pred                # a seen bounce can't be in the future: the fit ran off
+            D = self._draws(res)
+            if len(D):
+                td = model.unpack(D)[2]
+                D = D[np.isfinite(td).all(axis=1) & (td <= frame.t + BOUNCE_SEEN_S + 0.05).all(axis=1)]
+            X = np.vstack([res.x, D])
             st, _, _ = model.starts(X)
         if not all(np.isfinite(st[j][1][0]).all() and np.isfinite(st[j][2][0]).all() for j in range(len(st))):
             return self.pred
@@ -252,7 +339,43 @@ class Predictor:
         self.pre_fit = (model.T0, res.x[:3], res.x[3:6])
         self.impacts = [(s, float(st[j + 1][0][0]), st[j + 1][2][0].tolist()) for j, (s, _, _) in enumerate(self.impacts)]
         self.pred = self._prediction(frame, model, st, n_after)
+        if self.local:
+            self.pred = self._restart(frame, self.pred)
         return self.pred
+
+    def _restart(self, frame, p):
+        """p restarted at frame from a gravity arc through the newest frames since the last
+        impact (seen or passed), if there are LOCAL_MIN of them in the last LOCAL_S."""
+        last = max([p.wall["t"]] + [e["t"] for e in p.events if e["t"] <= frame.t])
+        fs = [f for f in self.buf if f.t > last + 0.01 and f.t >= frame.t - LOCAL_S]
+        if len(fs) < LOCAL_MIN:
+            return p
+        t = np.array([f.t for f in fs])
+        X = np.array([f.X for f in fs])
+        g = self.params["g"]
+        p0, v0, _ = robust_arc(t, X, _cams_at(self.cams, frame.k), g)
+        tau, a = frame.t - t[0], np.array([0.0, 0.0, -g])
+        pn, vn = p0 + v0 * tau + 0.5 * a * tau ** 2, v0 + a * tau
+        if not np.isfinite(pn).all() or np.linalg.norm(pn - np.asarray(frame.X, float)) > LOCAL_GATE:
+            return p                            # the arc misses the ball it was fitted to: keep the joint fit
+        ts, Xs = p.path["t"], p.path["X"]
+        i = int(np.searchsorted(ts, frame.t))
+        if 0 < i < len(ts) and np.isfinite(Xs[i - 1:i + 1]).all() and ts[i] > ts[i - 1]:
+            if vn @ ((Xs[i] - Xs[i - 1]) / (ts[i] - ts[i - 1])) < 0:
+                return p                        # reversed with no impact: stray frames (racket, player), keep the joint fit
+        end = p.path["t"][np.isfinite(p.path["X"][:, 0])][-1]
+        if end <= frame.t:
+            return p                            # its path is over: don't extend it past HORIZON
+        out = propagate(pn[None], vn[None], frame.t, self.params, horizon=max(end - frame.t, 0.05))
+        before = p.path["t"] < frame.t
+        path = {"t": np.concatenate([p.path["t"][before], out["t"]]),
+                "X": np.concatenate([p.path["X"][before], out["X"][0]])}
+        events = [e for e in p.events if e["t"] < frame.t] + out["events"][0]
+        floor = next((e for e in events if e["surface"] == "floor"), None)
+        landing = p.landing if floor is None or p.landing is None else {**p.landing, "X": floor["X"], "t": floor["t"]}
+        if floor is not None and p.landing is None:
+            landing = {"X": floor["X"], "t": floor["t"], "sd_m": None, "sd_t": None}
+        return Prediction(p.k, p.t_made, p.n_post, p.wall, path, events, landing, p.held, {**p.extra, "local": True})
 
     def _prediction(self, frame, model, st, n_after):
         g, kd = self.params["g"], self.params["k"]
@@ -275,15 +398,14 @@ class Predictor:
     def _bounce_prior(self, X, model):
         """(B, 3 per impact) residuals: each outgoing velocity against its surface's bounce model
         applied to the incoming velocity: restitution into the surface, grip along it."""
-        st, g, kd = model.starts(X)
+        st, _, _ = model.starts(X)
+        vins = model.incoming(X)
         out = []
         for j, (surface, _, _) in enumerate(self.impacts):
-            t, p, v = st[j]
-            tau, v_out = st[j + 1][0], st[j + 1][2]
-            v_in = simulate_each(p, v, (tau - t)[:, None], g, kd)[1][:, 0]
+            v_out, v_in = st[j + 1][2], vins[j]
             b, axis = self.params[GROUP[surface]], PLANES[surface][0]
             expect = v_in * b["grip"]
-            expect[:, axis] = -b["e"] * v_in[:, axis]
+            expect[:, axis] = -restitution(b, np.linalg.norm(v_in, axis=1)) * v_in[:, axis]
             sd = PRIOR_T[0] * np.abs(v_in) + PRIOR_T[1]
             sd[:, axis] = PRIOR_N[0] * np.abs(v_in[:, axis]) + PRIOR_N[1]
             out.append((v_out - expect) / sd)

@@ -54,3 +54,15 @@ def test_front_wall_bounces_are_their_own_group():
     b = bounce_params([_imp("front", e, 0.8) for e in (0.3, 0.35, 0.4)])
     assert b["front"] == {"e": 0.35, "grip": 0.8, "n": 3}
     assert bounce_params([])["front"] == DEFAULTS["front"]
+
+
+def test_restitution_follows_speed_where_it_clearly_does():
+    from balltrack.predict.params import bounce_params, restitution
+    speeds = np.linspace(8, 35, 20)
+    front = [{"surface": "front", "restitution": 1.3 * s ** -0.45, "grip": 0.35, "speed_in": s} for s in speeds]
+    rng = np.random.default_rng(0)
+    floor = [{"surface": "floor", "restitution": 0.6 + 0.05 * rng.standard_normal(), "grip": 0.6, "speed_in": s}
+             for s in np.linspace(2, 9, 20)]
+    p = bounce_params(front + floor)
+    assert abs(p["front"]["e_b"] - 0.45) < 0.01 and abs(restitution(p["front"], 10.0) - 1.3 * 10 ** -0.45) < 0.01
+    assert "e_a" not in p["floor"] and restitution(p["floor"], 5.0) == p["floor"]["e"]   # no clear trend: the median

@@ -8,6 +8,7 @@ fitted speed and height; each camera view shows the arc projected and a ring at 
 position, dimmer where only the arc (no detection) placed the ball."""
 import json
 import subprocess
+import sys
 from collections import deque
 
 import cv2
@@ -240,7 +241,7 @@ def render(take, detections_path, out, first=None, players=None, fps=114, all_fr
     W, H = 960, 600
     enc = subprocess.Popen(
         ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{2 * W + PW}x{H}",
-         "-r", str(fps // step), "-i", "-", "-c:v", "h264_videotoolbox", "-b:v", "8M", "-pix_fmt", "yuv420p",
+         "-r", str(fps // step), "-i", "-", "-c:v", "h264_videotoolbox" if sys.platform == "darwin" else "libx264", "-b:v", "8M", "-pix_fmt", "yuv420p",
          str(out)], stdin=subprocess.PIPE)
     base, trail, last = _court_base(), deque(maxlen=20), {}
     for k in range(k0, k1):

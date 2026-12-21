@@ -38,3 +38,15 @@ def test_simulate_each_row_at_its_own_times():
     for i in range(2):
         p, v = simulate(p0[i], v0[i], ts[i])
         assert np.allclose(pos[i], p, atol=1e-9) and np.allclose(vel[i], v, atol=1e-9)
+
+
+def test_simulate_each_wild_times_give_nan_rows():
+    """A fit's wild trial step (huge or non-finite times) must not allocate a grid of 1e9 steps."""
+    from balltrack.physics.flight import simulate_each
+    p0 = np.array([[1.0, 2.0, 1.0], [3.0, 4.0, 0.5], [0.0, 0.0, 1.0]])
+    v0 = np.array([[5.0, 20.0, 3.0], [-2.0, 10.0, 6.0], [1.0, 1.0, 1.0]])
+    ts = np.array([[0.0, 0.1], [0.2, 1e9], [np.nan, 0.1]])
+    pos, vel = simulate_each(p0, v0, ts)
+    assert np.isnan(pos[1:]).all() and np.isnan(vel[1:]).all()
+    p, v = simulate(p0[0], v0[0], ts[0])
+    assert np.allclose(pos[0], p, atol=1e-9) and np.allclose(vel[0], v, atol=1e-9)

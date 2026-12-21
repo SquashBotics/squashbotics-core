@@ -25,7 +25,7 @@ def _frames(r, keep=lambda k: True):
 @pytest.fixture(scope="module")
 def run(rally):
     cams, r = rally
-    pr = Predictor(cams, PARAMS)
+    pr = Predictor(cams, PARAMS, early=False)
     return {k: pr.update(k, f) for k, f in _frames(r)}
 
 
@@ -67,7 +67,7 @@ def test_the_racket_hit_ends_it(run):
 
 def test_a_ball_that_never_reaches_the_wall_triggers_nothing(rally):
     cams, r = rally
-    pr = Predictor(cams, PARAMS)
+    pr = Predictor(cams, PARAMS, early=False)
     assert all(pr.update(k, f) is None for k, f in _frames(r, keep=lambda k: k >= 177))
 
 
@@ -125,7 +125,7 @@ def test_a_detection_that_never_yields_a_prediction_times_out(rally, monkeypatch
     from balltrack.physics.lsq import Result
     cams, r = rally
     monkeypatch.setattr(E, "solve", lambda fun, x0, **kw: Result(x0, np.inf, np.eye(len(x0)), False, 0, np.zeros(1)))
-    pr = Predictor(cams, PARAMS)
+    pr = Predictor(cams, PARAMS, early=False)
     for k, f in _frames(r):
         assert pr.update(k, f) is None
         if k == 46 + 2 + E.MAX_WAIT + 3:
@@ -137,10 +137,25 @@ def test_predictions_never_depend_on_later_frames(run, rally):
     """Cut the stream at frame K: every prediction up to K is exactly what the full run made."""
     cams, r = rally
     for K in (50, 75, 140):
-        pr = Predictor(cams, PARAMS)
+        pr = Predictor(cams, PARAMS, early=False)
         cut = {k: pr.update(k, f) for k, f in _frames(r) if k <= K}
         for k in cut:
             a, b = cut[k], run[k]
             assert (a is None) == (b is None), k
             if a is not None:
                 assert a.to_json() == b.to_json(), k
+
+
+def test_early_paths_come_before_the_wall_are_display_only_and_reused(rally):
+    """Early (incoming-shot) predictions: before the wall, n_post 0, hit the front wall, and are
+    refitted only every EARLY_REFIT frames while the ball stays on them."""
+    import balltrack.predict.engine as E
+    cams, r = rally
+    pr = Predictor(cams, PARAMS, early=True)
+    out = {k: pr.update(k, f) for k, f in _frames(r)}
+    early = {k: p for k, p in out.items() if p is not None and p.n_post == 0}
+    assert any(k < WALL_K for k in early)
+    assert not any(WALL_K < k < 170 for k in early)    # none while the rebound is predicted (the racket hit ~176 starts a new shot)
+    assert all(abs(p.wall["X"][1] - E.WALL_Y) < 0.01 for p in early.values())
+    fresh = [k for k, p in early.items() if p.k == k]
+    assert len(fresh) < len(early)                     # reused between refits

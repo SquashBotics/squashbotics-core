@@ -45,14 +45,14 @@ def patch_stack(prev, cur, nxt, background, points, size=PATCH):
     return out
 
 
-def pick_suggestion(cands, probs, cams, min_pair=MIN_PAIR, keep=3, shortlist=SHORTLIST, adjust=None):
+def pick_suggestion(cands, probs, cams, min_pair=MIN_PAIR, keep=3, shortlist=SHORTLIST, adjust=None, max_err=3.0):
     """Suggestion dict for one pair: per-camera candidates ranked by P(ball), plus the stereo
     pair with the highest P0*P1*adjust(X, uv) among consistent ones (None if below min_pair).
     `adjust` (e.g. bodies.ball_factor) down-weights pairs on players."""
     ranked = {c: sorted(zip(cands[c], probs[c]), key=lambda t: -t[1]) for c in CAMS}
     short = {c: ranked[c][:shortlist] for c in CAMS}
     m = match_candidates([t[0] for t in short["cam0"]], [t[0] for t in short["cam1"]],
-                         cams["cam0"], cams["cam1"])
+                         cams["cam0"], cams["cam1"], max_err=max_err)
     best, out_pairs = None, []
     if m:
         def factor(x):

@@ -10,6 +10,14 @@ dependencies = [
     "ultralytics>=8.4.165",
 ]
 
+[project.optional-dependencies]
+# compiled flight integration for the predictor (same numbers, ~40x less time per frame);
+# without it the plain numpy path runs
+fast = ["numba>=0.60"]
+# balltrack.net.export (ONNX file) and NetDetector on a .onnx (onnxruntime; on the Jetson its
+# TensorRT build)
+onnx = ["onnx>=1.16", "onnxruntime>=1.18"]
+
 [dependency-groups]
 dev = ["pytest>=8"]
 

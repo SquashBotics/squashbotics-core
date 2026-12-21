@@ -49,3 +49,14 @@ def test_batch_rows_are_independent():
         one = propagate(p[i:i + 1], v[i:i + 1], 0.0, P, horizon=0.5)
         assert np.allclose(both["X"][i], one["X"][0], equal_nan=True)
         assert [e["surface"] for e in both["events"][i]] == [e["surface"] for e in one["events"][0]]
+
+
+def test_degenerate_rows_do_not_raise():
+    """Draws can be NaN, start beyond a surface or not move: numpy semantics (NaN/inf), no
+    exception, in the compiled path too (it would end the live predictor process)."""
+    p = np.array([[3.0, 5.0, 1.0], [np.nan, 5.0, 1.0], [3.0, 5.0, 0.0], [-0.5, 5.0, 1.0], [-0.5, 5.0, 1.0]])
+    v = np.array([[1.0, -1.0, 0.0], [1.0, 1.0, 1.0], [0.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [-1e-300, 0.0, 0.0]])
+    # (the last: beyond the left wall, moving out, but not along x within a step: 0 / 0)
+    out = propagate(p, v, 0.0, P, horizon=0.3)
+    assert np.isfinite(out["X"][0]).all()
+    assert len(out["X"]) == len(p)

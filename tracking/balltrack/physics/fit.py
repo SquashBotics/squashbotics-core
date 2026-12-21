@@ -3,6 +3,9 @@
 Runs of tracked pairs go through pass 1 (3D arcs, impacts), then pass 2 refines each chain of
 flights against the pixels. Pass 2 also uses single-camera sightings: in pairs the tracker didn't
 keep, a camera's peak within MONO_PX of where the pass-1 arc projects.
+
+The cameras are fixed ({cam: Camera}) or move (camera.MovingCameras, a pose per pair: a robot's
+cameras); then every observation is projected with the cameras of its own pair.
 """
 import json
 from collections import Counter
@@ -35,6 +38,10 @@ def _gk(f):
     return f.get("_g", 9.81), f.get("_k", 0.016)
 
 
+def _cams_at(cams, k):
+    return cams.at(k) if hasattr(cams, "at") else cams
+
+
 def _observations(tracked, used, times, peaks, p1_chains, cams):
     """Both cameras for the pairs pass 1 kept, plus single-camera peaks near the pass-1 arcs."""
     rows = []
@@ -53,7 +60,7 @@ def _observations(tracked, used, times, peaks, p1_chains, cams):
                 at = _arc_at(fl, times[c][k])
                 if at is None or not peaks[str(k)].get(c):
                     continue
-                uv = cams[c].project(at[0][None])[0]
+                uv = _cams_at(cams, k)[c].project(at[0][None])[0]
                 best = min(peaks[str(k)][c], key=lambda p: np.hypot(p[0] - uv[0], p[1] - uv[1]))
                 if np.hypot(best[0] - uv[0], best[1] - uv[1]) <= MONO_PX:
                     rows.append((ci, times[c][k], best[0], best[1], k))
@@ -67,12 +74,18 @@ def fit_take(take, tracked_path, detections_path=None, progress=print):
     d = json.loads(tracked_path.read_text())
     tracked = {int(k): v for k, v in d["stereo"].items() if v}
     peaks = _load(detections_path).get("cams", {})
-    cams = take.cameras()
     times = take.pair_times() if tracked else None      # nothing tracked: don't touch the videos
+    return fit_tracked(tracked, peaks, times, take.cameras(), progress)
+
+
+def fit_tracked(tracked, peaks, times, cams, progress=print):
+    """tracked: {pair: tracker output}; peaks: {str(pair): {cam: [[u, v, score], ...]}};
+    times: {cam0, cam1, mid: arrays of s by pair}; cams: {cam: Camera} or MovingCameras."""
     p1_chains = []
     for run in runs(tracked):
         run = np.array(run)
-        p1 = pass1(run, times["mid"][run], np.array([tracked[k]["X"] for k in run]), cams)
+        p1 = pass1(run, times["mid"][run], np.array([tracked[k]["X"] for k in run]),
+                   _cams_at(cams, int(run[len(run) // 2])))        # (pass 1 only weighs by them)
         p1_chains += chains(p1)
     used = {k for ch in p1_chains for f in ch["flights"] for k in f["pairs"]}
     obs = _observations(tracked, used, times, peaks, p1_chains, cams)
@@ -85,7 +98,8 @@ def fit_take(take, tracked_path, detections_path=None, progress=print):
         cg, ck = ch["g"], ch["k"]
         for i, f in enumerate(ch["flights"]):
             flights.append({"id": base + i, "t0": f["t0"], "t1": f["t1"], "p0": f["p0"], "v0": f["v0"],
-                            "pairs": f["pairs"], "outliers": f["outliers"], "chain_ok": ch["ok"]})
+                            "pairs": f["pairs"], "outliers": f["outliers"], "chain_ok": ch["ok"],
+                            **({"chain_why": ch["why"]} if "why" in ch else {})})
         for imp in ch["impacts"]:
             impacts.append({k: imp[k] for k in ("t", "X", "surface", "speed_in", "speed_out",
                                                  "restitution", "grip")}
